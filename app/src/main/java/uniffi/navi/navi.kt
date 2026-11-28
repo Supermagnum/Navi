@@ -1373,6 +1373,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_navi_checksum_func_comaps_session_set_avoid_options(
     ): Int
+    external fun uniffi_navi_checksum_func_comaps_session_set_avoid_tunnels(
+    ): Int
     external fun uniffi_navi_checksum_func_comaps_session_set_bike_wetland(
     ): Int
     external fun uniffi_navi_checksum_func_comaps_session_set_optimize(
@@ -2151,6 +2153,8 @@ internal object UniffiLib {
     external fun uniffi_navi_fn_func_comaps_session_route(`profile`: RustBuffer.ByValue,`fromLat`: Double,`fromLon`: Double,`toLat`: Double,`toLon`: Double,`wetlandHook`: Byte,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_navi_fn_func_comaps_session_set_avoid_options(`avoidToll`: Byte,`avoidMotorway`: Byte,`avoidFerry`: Byte,`avoidDirty`: Byte,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
+    external fun uniffi_navi_fn_func_comaps_session_set_avoid_tunnels(`avoidTunnels`: Byte,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
     external fun uniffi_navi_fn_func_comaps_session_set_bike_wetland(`enabled`: Byte,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
@@ -3240,6 +3244,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_navi_checksum_func_comaps_session_set_avoid_options() and 0xFFFF) != 7866) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_navi_checksum_func_comaps_session_set_avoid_tunnels() and 0xFFFF) != 64322) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_navi_checksum_func_comaps_session_set_bike_wetland() and 0xFFFF) != 26956) {
@@ -14020,6 +14027,20 @@ public object FfiConverterSequenceSequenceOptionalString: FfiConverterRustBuffer
         FfiConverterBoolean.lower(`avoidMotorway`),
         FfiConverterBoolean.lower(`avoidFerry`),
         FfiConverterBoolean.lower(`avoidDirty`),_status)
+}
+    
+    
+
+        /**
+         * Soft-avoid tunnels in the CoMaps car estimator (finite ×500). Kotlin
+         * detour soft-avoid remains as a backup.
+         */ fun `comapsSessionSetAvoidTunnels`(`avoidTunnels`: kotlin.Boolean)
+        = 
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_navi_fn_func_comaps_session_set_avoid_tunnels(
+    
+        
+        FfiConverterBoolean.lower(`avoidTunnels`),_status)
 }
     
     

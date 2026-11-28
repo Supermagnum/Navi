@@ -71,7 +71,7 @@ typedef struct NaviComapsRouteResult {
    * posted maxspeed km/h, -1 untagged / not applicable, -2 explicitly unlimited. May be NULL. */
   char * speed_limits_json;
   /* JSON array of {mwm,fid,seg,name,lat,lon} for vehicle_limits post-route guard. May be NULL.
-   * Must stay last: Rust FFI mirrors this layout; a missing field caused free_route SIGSEGV. */>>>>>>> tests
+   * Must stay last: Rust FFI mirrors this layout; a missing field caused free_route SIGSEGV. */
   char * vehicle_segments_json;
 } NaviComapsRouteResult;
 
@@ -126,6 +126,10 @@ void navi_comaps_clear_vehicle(void);
 /** Avoid flags written into CoMaps RoutingOptions settings before each route. */
 void navi_comaps_set_avoid_options(int avoid_toll, int avoid_motorway, int avoid_ferry,
                                    int avoid_dirty);
+
+/** Soft-avoid tunnels in the car estimator (×500). Not a RoutingOptions bit —
+ *  keeps tunnel-only destinations reachable. Detour soft-avoid remains a backup. */
+void navi_comaps_set_avoid_tunnels(int avoid_tunnels);
 
 void navi_comaps_set_optimize(NaviComapsOptimize optimize);
 

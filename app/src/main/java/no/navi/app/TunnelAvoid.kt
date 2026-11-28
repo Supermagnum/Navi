@@ -98,6 +98,24 @@ internal data class TunnelRunTarget(
 )
 
 /**
+ * Stable skip key for a tunnel run that soft-avoid could not cut. Mid-point
+ * lat/lon stays put when earlier tunnels are removed, so a later round can
+ * target the next-longest leftover instead of aborting the whole search.
+ */
+internal fun tunnelRunSkipKey(target: TunnelRunTarget): String {
+    val mid =
+        target.anchors.getOrNull(target.anchors.size / 2)
+            ?: return String.format(Locale.US, "len=%.0f", target.lengthM)
+    return String.format(
+        Locale.US,
+        "%.4f,%.4f:%.0f",
+        mid.first,
+        mid.second,
+        target.lengthM,
+    )
+}
+
+/**
  * What to do after one detour attempt.
  * [ADVANCE_ROUND] keeps the improved geometry and spends the next round on
  * the new longest leftover. [FINISH] is only a zero-tunnel result.

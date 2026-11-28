@@ -432,6 +432,17 @@ pub fn comaps_session_set_avoid_options(
     }
 }
 
+/// Soft-avoid tunnels in the CoMaps car estimator (finite ×500). Kotlin
+/// detour soft-avoid remains as a backup.
+#[uniffi::export]
+pub fn comaps_session_set_avoid_tunnels(avoid_tunnels: bool) {
+    if let Ok(guard) = SESSION.lock() {
+        if let Some(r) = guard.as_ref() {
+            r.set_avoid_tunnels(avoid_tunnels);
+        }
+    }
+}
+
 #[uniffi::export]
 pub fn comaps_session_set_optimize(mode: FfiComapsOptimize) {
     let m = match mode {

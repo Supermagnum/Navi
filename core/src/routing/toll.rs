@@ -41,9 +41,11 @@ pub const TOLL_AVOID_PENALTY_MULT: f64 = 50.0;
 /// Finite multiplier applied to tunnel-edge A* costs when
 /// [`crate::routing::graph::RouteOptions::avoid_tunnels`] is set.
 ///
-/// Same order of magnitude as [`TOLL_AVOID_PENALTY_MULT`]: prefer a longer
-/// surface detour when one exists, but never disconnect the graph.
-pub const TUNNEL_AVOID_PENALTY_MULT: f64 = 50.0;
+/// Stronger than [`TOLL_AVOID_PENALTY_MULT`]: short motorway tunnels (e.g.
+/// Skarpsnotunnelen on Espa→Dombås) stay cheap under a mild ×50 time weight and
+/// can beat multi-km surface detours. ×500 still keeps the graph connected so
+/// tunnel-only destinations succeed.
+pub const TUNNEL_AVOID_PENALTY_MULT: f64 = 500.0;
 
 /// How the router treats OSM toll edges for this plan.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
