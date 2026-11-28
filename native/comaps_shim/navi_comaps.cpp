@@ -4,6 +4,7 @@
 #include "routing/routes_builder/routes_builder.hpp"
 #include "routing/navi_wetland_cost.hpp"
 #include "routing/navi_vehicle_cost.hpp"
+#include "routing/navi_tunnel_access.hpp"
 #include "routing/routing_callbacks.hpp"
 #include "routing/routing_options.hpp"
 
@@ -288,6 +289,11 @@ extern "C" void navi_comaps_set_avoid_options(int avoid_toll, int avoid_motorway
   g_avoidMotorway.store(avoid_motorway != 0);
   g_avoidFerry.store(avoid_ferry != 0);
   g_avoidDirty.store(avoid_dirty != 0);
+}
+
+extern "C" void navi_comaps_set_avoid_tunnels(int avoid_tunnels)
+{
+  navi_spike::SetAvoidTunnelsSoft(avoid_tunnels != 0);
 }
 
 extern "C" void navi_comaps_set_optimize(NaviComapsOptimize optimize)

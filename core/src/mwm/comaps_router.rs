@@ -181,6 +181,19 @@ impl ComapsRouter {
         }
     }
 
+    /// Soft-avoid tunnels in the car estimator (finite ×500). Independent of
+    /// RoutingOptions — those have no Tunnel bit.
+    pub fn set_avoid_tunnels(&self, avoid_tunnels: bool) {
+        #[cfg(feature = "comaps-native")]
+        {
+            ffi::set_avoid_tunnels(avoid_tunnels);
+        }
+        #[cfg(not(feature = "comaps-native"))]
+        {
+            let _ = avoid_tunnels;
+        }
+    }
+
     /// 0 = time, 1 = distance (unsupported), 2 = prefer non-motorway.
     pub fn set_optimize(&self, mode: i32) {
         #[cfg(feature = "comaps-native")]
@@ -388,6 +401,7 @@ mod ffi {
             avoid_ferry: c_int,
             avoid_dirty: c_int,
         );
+        fn navi_comaps_set_avoid_tunnels(avoid_tunnels: c_int);
         fn navi_comaps_set_optimize(optimize: c_int);
         fn navi_comaps_set_turns_locale(locale: *const c_char);
         fn navi_comaps_route(
@@ -508,6 +522,10 @@ mod ffi {
                 avoid_dirty as c_int,
             )
         };
+    }
+
+    pub fn set_avoid_tunnels(avoid_tunnels: bool) {
+        unsafe { navi_comaps_set_avoid_tunnels(avoid_tunnels as c_int) };
     }
 
     pub fn set_optimize(mode: i32) {

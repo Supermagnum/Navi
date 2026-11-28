@@ -80,6 +80,27 @@ class TunnelAvoidSpeedTest {
     }
 
     @Test
+    fun longestRunSkipsStuckKeysSoShortAvoidableTunnelsAreTried() {
+        val poly = southbound(startLat = 62.0, stepM = 500.0, count = 60)
+        val turns =
+            JSONArray()
+                .put(turn(false, 2_000.0, "Surface"))
+                .put(turn(true, 400.0, "Short"))
+                .put(turn(false, 3_000.0, "Surface"))
+                .put(turn(true, 4_850.0, "Long"))
+                .put(turn(false, 5_000.0, "Surface"))
+                .toString()
+        val longest = MwmProductionPlanner.longestTunnelRun(turns, poly)
+        assertNotNull(longest)
+        assertEquals(4_850.0, longest!!.lengthM, 0.1)
+        val skip = setOf(tunnelRunSkipKey(longest))
+        val next = MwmProductionPlanner.longestTunnelRun(turns, poly, skipKeys = skip)
+        assertNotNull(next)
+        assertEquals(400.0, next!!.lengthM, 0.1)
+        assertTrue(tunnelRunSkipKey(longest) != tunnelRunSkipKey(next))
+    }
+
+    @Test
     fun knownDetourFingerprintSkipsTheNativeCall() {
         val seen = HashSet<String>()
         val vias = listOf(60.79 to 11.04, 60.80 to 11.05)
