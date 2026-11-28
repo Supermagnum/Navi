@@ -1,0 +1,157 @@
+lang_code: de
+language_folder: german
+reviewed: false
+review_status: unreviewed
+template_source: either
+template_commit: 4d8b2061b566412ce61eb8a2001b7cfa2392356a
+phrases:
+  roundabout:
+    text: In den Kreisverkehr fahren
+    reviewed: false
+  first:
+    text: erste
+    reviewed: false
+  second:
+    text: zweite
+    reviewed: false
+  third:
+    text: dritte
+    reviewed: false
+  cross:
+    text: '[DRAFT cross]'
+    reviewed: false
+  left:
+    text: links
+    reviewed: false
+  right:
+    text: rechts
+    reviewed: false
+  u_turn:
+    text: 180°-Wendung
+    reviewed: false
+  straight:
+    text: geradeaus
+    reviewed: false
+  continue:
+    text: abbiegen
+    reviewed: false
+  exit:
+    text: '[DRAFT exit]'
+    reviewed: false
+  merge:
+    text: auffahren
+    reviewed: false
+  keep_left:
+    text: Links halten
+    reviewed: false
+  keep_right:
+    text: Rechts halten
+    reviewed: false
+  arrive:
+    text: Sie haben Ihr Ziel erreicht
+    reviewed: false
+  destination:
+    text: '[DRAFT destination]'
+    reviewed: false
+  zero:
+    text: '[DRAFT zero]'
+    reviewed: false
+  one:
+    text: Links halten an der Gabelung
+    reviewed: false
+  two:
+    text: '[DRAFT two]'
+    reviewed: false
+  three:
+    text: '[DRAFT three]'
+    reviewed: false
+  four:
+    text: '[DRAFT four]'
+    reviewed: false
+  five:
+    text: '[DRAFT five]'
+    reviewed: false
+  six:
+    text: '[DRAFT six]'
+    reviewed: false
+  seven:
+    text: '[DRAFT seven]'
+    reviewed: false
+  eight:
+    text: '[DRAFT eight]'
+    reviewed: false
+  nine:
+    text: weniger als 10 Metern
+    reviewed: false
+  ten:
+    text: Nordosten
+    reviewed: false
+  eleven:
+    text: '[DRAFT eleven]'
+    reviewed: false
+  twelve:
+    text: '[DRAFT twelve]'
+    reviewed: false
+  thirteen:
+    text: '[DRAFT thirteen]'
+    reviewed: false
+  fourteen:
+    text: '[DRAFT fourteen]'
+    reviewed: false
+  fifteen:
+    text: '[DRAFT fifteen]'
+    reviewed: false
+  sixteen:
+    text: '[DRAFT sixteen]'
+    reviewed: false
+  seventeen:
+    text: '[DRAFT seventeen]'
+    reviewed: false
+  eighteen:
+    text: '[DRAFT eighteen]'
+    reviewed: false
+  nineteen:
+    text: '[DRAFT nineteen]'
+    reviewed: false
+  twenty:
+    text: '[DRAFT twenty]'
+    reviewed: false
+  thirty:
+    text: '[DRAFT thirty]'
+    reviewed: false
+  forty:
+    text: '[DRAFT forty]'
+    reviewed: false
+  fifty:
+    text: '[DRAFT fifty]'
+    reviewed: false
+  sixty:
+    text: '[DRAFT sixty]'
+    reviewed: false
+  seventy:
+    text: '[DRAFT seventy]'
+    reviewed: false
+  eighty:
+    text: '[DRAFT eighty]'
+    reviewed: false
+  ninety:
+    text: '[DRAFT ninety]'
+    reviewed: false
+  hundred:
+    text: '[DRAFT hundred]'
+    reviewed: false
+  thousand:
+    text: '[DRAFT thousand]'
+    reviewed: false
+  meters:
+    text: weniger als 10 Metern
+    reviewed: false
+  kilometers:
+    text: einen Kilometer
+    reviewed: false
+  in:
+    text: In den Kreisverkehr fahren
+    reviewed: false
+  then:
+    text: '[DRAFT then]'
+    reviewed: false

@@ -33,7 +33,7 @@ def test_keep_first_utterance_drops_trailing_island(tmp_path: Path):
     src = tmp_path / "in.wav"
     dst = tmp_path / "out.wav"
     _write_wav(src, first + gap + second, rate)
-    keep_first_utterance(src, dst, {})
+    keep_first_utterance(src, dst, {"first_utterance_trim": True})
     with wave.open(str(dst), "rb") as reader:
         n = reader.getnframes()
     # should be ~first island only (plus small pad), well under full length

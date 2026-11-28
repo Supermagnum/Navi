@@ -1,0 +1,157 @@
+lang_code: hi
+language_folder: hindi
+reviewed: false
+review_status: unreviewed
+template_source: valhalla
+template_commit: 4d8b2061b566412ce61eb8a2001b7cfa2392356a
+phrases:
+  roundabout:
+    text: '[DRAFT roundabout]'
+    reviewed: false
+  first:
+    text: '[DRAFT first]'
+    reviewed: false
+  second:
+    text: '[DRAFT second]'
+    reviewed: false
+  third:
+    text: '[DRAFT third]'
+    reviewed: false
+  cross:
+    text: the crosswalk
+    reviewed: false
+  left:
+    text: '[DRAFT left]'
+    reviewed: false
+  right:
+    text: '[DRAFT right]'
+    reviewed: false
+  u_turn:
+    text: '[DRAFT u_turn]'
+    reviewed: false
+  straight:
+    text: '[DRAFT straight]'
+    reviewed: false
+  continue:
+    text: '[DRAFT continue]'
+    reviewed: false
+  exit:
+    text: '[DRAFT exit]'
+    reviewed: false
+  merge:
+    text: '[DRAFT merge]'
+    reviewed: false
+  keep_left:
+    text: '[DRAFT keep_left]'
+    reviewed: false
+  keep_right:
+    text: '[DRAFT keep_right]'
+    reviewed: false
+  arrive:
+    text: '[DRAFT arrive]'
+    reviewed: false
+  destination:
+    text: '[DRAFT destination]'
+    reviewed: false
+  zero:
+    text: '[DRAFT zero]'
+    reviewed: false
+  one:
+    text: '[DRAFT one]'
+    reviewed: false
+  two:
+    text: '[DRAFT two]'
+    reviewed: false
+  three:
+    text: '[DRAFT three]'
+    reviewed: false
+  four:
+    text: '[DRAFT four]'
+    reviewed: false
+  five:
+    text: '[DRAFT five]'
+    reviewed: false
+  six:
+    text: '[DRAFT six]'
+    reviewed: false
+  seven:
+    text: '[DRAFT seven]'
+    reviewed: false
+  eight:
+    text: '[DRAFT eight]'
+    reviewed: false
+  nine:
+    text: '[DRAFT nine]'
+    reviewed: false
+  ten:
+    text: ways intersection
+    reviewed: false
+  eleven:
+    text: '[DRAFT eleven]'
+    reviewed: false
+  twelve:
+    text: '[DRAFT twelve]'
+    reviewed: false
+  thirteen:
+    text: '[DRAFT thirteen]'
+    reviewed: false
+  fourteen:
+    text: '[DRAFT fourteen]'
+    reviewed: false
+  fifteen:
+    text: '[DRAFT fifteen]'
+    reviewed: false
+  sixteen:
+    text: '[DRAFT sixteen]'
+    reviewed: false
+  seventeen:
+    text: '[DRAFT seventeen]'
+    reviewed: false
+  eighteen:
+    text: '[DRAFT eighteen]'
+    reviewed: false
+  nineteen:
+    text: '[DRAFT nineteen]'
+    reviewed: false
+  twenty:
+    text: '[DRAFT twenty]'
+    reviewed: false
+  thirty:
+    text: '[DRAFT thirty]'
+    reviewed: false
+  forty:
+    text: '[DRAFT forty]'
+    reviewed: false
+  fifty:
+    text: '[DRAFT fifty]'
+    reviewed: false
+  sixty:
+    text: '[DRAFT sixty]'
+    reviewed: false
+  seventy:
+    text: '[DRAFT seventy]'
+    reviewed: false
+  eighty:
+    text: '[DRAFT eighty]'
+    reviewed: false
+  ninety:
+    text: '[DRAFT ninety]'
+    reviewed: false
+  hundred:
+    text: '[DRAFT hundred]'
+    reviewed: false
+  thousand:
+    text: '[DRAFT thousand]'
+    reviewed: false
+  meters:
+    text: '[DRAFT meters]'
+    reviewed: false
+  kilometers:
+    text: '[DRAFT kilometers]'
+    reviewed: false
+  in:
+    text: the mountain bike trail
+    reviewed: false
+  then:
+    text: '[DRAFT then]'
+    reviewed: false

@@ -90,14 +90,10 @@ def measure(path: Path) -> FfmpegMetrics:
         m = re.search(r"Number of clipped samples:\s*(\d+)", err)
         if m:
             clipped = int(m.group(1))
-        # RMS level as crude noise proxy when silence exists
-        m = re.search(r"RMS level dB:\s*([-\d.]+)", err)
-        if m:
-            noise_floor = float(m.group(1))
     except Exception as exc:  # noqa: BLE001
         notes.append(f"ebur128/astats failed: {exc}")
 
-    # silencedetect for leading/trailing
+    # silencedetect for leading/trailing; noise floor only from silent segments
     try:
         proc = subprocess.run(
             [
@@ -122,11 +118,43 @@ def measure(path: Path) -> FfmpegMetrics:
                 lead_ms = max(0.0, ends[0] * 1000)
             elif not starts:
                 lead_ms = 0.0
-            # trailing: last silence that reaches EOF
             if starts:
                 last_start = starts[-1]
                 if duration - last_start < 0.5 or (ends and ends[-1] >= duration - 0.05):
                     trail_ms = max(0.0, (duration - last_start) * 1000)
+        # Measure RMS on a silent slice when available (whole-file RMS is speech energy).
+        silence_pairs: list[tuple[float, float]] = []
+        for i, s in enumerate(starts):
+            e = ends[i] if i < len(ends) else (duration or s)
+            if e - s >= 0.08:
+                silence_pairs.append((s, e))
+        if silence_pairs:
+            s0, e0 = max(silence_pairs, key=lambda p: p[1] - p[0])
+            sil = subprocess.run(
+                [
+                    "ffmpeg",
+                    "-hide_banner",
+                    "-ss",
+                    f"{s0:.3f}",
+                    "-to",
+                    f"{e0:.3f}",
+                    "-i",
+                    str(path),
+                    "-af",
+                    "astats=metadata=1:reset=1",
+                    "-f",
+                    "null",
+                    "-",
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            m = re.search(r"RMS level dB:\s*([-\d.]+)", sil.stderr)
+            if m:
+                noise_floor = float(m.group(1))
+        else:
+            notes.append("no silence for noise-floor sample")
     except Exception as exc:  # noqa: BLE001
         notes.append(f"silencedetect failed: {exc}")
 

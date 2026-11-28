@@ -99,7 +99,9 @@ testdata/cat/local/
 
 # Voice clip authoring (tools/audio-generate) — never commit outputs
 build/sounds/
+tools/audio-generate/.venv
 tools/audio-generate/.venv/
+tools/audio-generate/cache
 tools/audio-generate/cache/
 build/audition/
 tools/audio-generate/lock/install-record.json

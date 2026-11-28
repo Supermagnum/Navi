@@ -70,16 +70,16 @@ def align_clip(
             notes.append(f"whisperx unavailable ({exc}); VAD+duration fallback")
             backend = "vad_duration"
 
+    # Bleed = speech outside the expected word span (needs word times).
+    # VAD-only cannot measure bleed; silence before/after speech is not bleed.
     leading = None
     trailing = None
     if words:
         leading = max(0.0, float(words[0]["start"]) * 1000)
         if duration is not None:
             trailing = max(0.0, (duration - float(words[-1]["end"])) * 1000)
-    elif regions:
-        leading = max(0.0, regions[0].start_s * 1000)
-        if duration is not None:
-            trailing = max(0.0, (duration - regions[-1].end_s) * 1000)
+    elif prefer != "whisperx" or backend == "vad_duration":
+        notes.append("no word aligner for this language — VAD + duration only")
 
     gaps: list[dict[str, Any]] = []
     if assembled_keys and words and len(words) >= 2:

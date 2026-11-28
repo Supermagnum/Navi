@@ -22,8 +22,11 @@ engines = [
 ]
 qc = [
   "faster-whisper>=1.1.0",
+  "av>=14",
   "jiwer>=3.0.0",
   "silero-vad>=5.1",
+  "sentencepiece>=0.2",
+  "transformers>=4.44",
 ]
 
 [project.scripts]

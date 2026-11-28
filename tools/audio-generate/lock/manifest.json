@@ -22,17 +22,24 @@
         "pypi_version": "1.2.1",
         "license": "MIT",
         "models": {
+          "medium": {
+            "id": "Systran/faster-whisper-medium",
+            "license": "MIT",
+            "role": "default ASR (fits 8GB GPU with headroom; CPU int8 fallback)"
+          },
           "large-v3": {
             "id": "Systran/faster-whisper-large-v3",
             "license": "MIT",
-            "role": "default multilingual / English ASR"
+            "role": "optional larger multilingual ASR when VRAM allows"
           }
-        }
+        },
+        "audio_decode": "ffmpeg→wav→float32 ndarray (av.open metadata_errors incompatible on this host)",
+        "pyav": {"pypi_version": "19.0.2", "license": "BSD-3-Clause", "note": "required by faster-whisper; decode bypassed"}
       },
       "nb-whisper": {
         "model_id": "NbAiLab/nb-whisper-large",
         "license": "Apache-2.0",
-        "role": "Norwegian Bokmål ASR; fallback faster-whisper large-v3"
+        "role": "Norwegian Bokmål ASR preferred; falls back to faster-whisper medium when unavailable/OOM"
       },
       "openai-whisper-large-v3": {
         "id": "openai/whisper-large-v3",
@@ -75,7 +82,8 @@
       "opus-mt-mul-en": {
         "model_id": "Helsinki-NLP/opus-mt-mul-en",
         "license": "Apache-2.0",
-        "role": "machine-check back-translation only"
+        "role": "machine-check back-translation only",
+        "deps": {"sentencepiece": "0.2.3", "license": "Apache-2.0"}
       },
       "nllb": {
         "model_id": "facebook/nllb-200-distilled-600M",

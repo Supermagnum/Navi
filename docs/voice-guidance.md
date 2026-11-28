@@ -344,6 +344,11 @@ Naive **word-by-word concatenation** (e.g. `in` + `two` + `hundred` + `meters` +
 4. Hybrid packs are allowed: concatenate where safe; use composed phrases for
    awkward distance+maneuver templates.
 
+**Process note (status, not a locked decision):** authoring may mark phrase
+files `review_status: machine_checked` after `--machine-check`. That status is
+**lower confidence** than native `reviewed` and must **never** be treated as
+`reviewed: true` for pack generation gates.
+
 **Default pack-style bias (until native review flips it):**
 
 | Bias | Languages (from [§8](#8-language-priority)) |
@@ -419,6 +424,10 @@ it does not embed OSRM/Valhalla in the APK.
 3. **Fallback:** only use raw MT for languages **absent from both** sources
    (several Tier 3 languages — see matrix below). Flag MT-sourced languages as
    lower-confidence and pending native-speaker review ([§8](#8-language-priority)).
+
+**Process note (status, not a locked decision):** `--machine-check` may set
+`review_status: machine_checked` for operator triage. That is **not** native
+review and must not satisfy the `reviewed: true` gate used for published packs.
 
 ### Coverage vs Navi priority list
 

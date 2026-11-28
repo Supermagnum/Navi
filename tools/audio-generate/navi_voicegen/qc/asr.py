@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import subprocess
+import tempfile
+import wave
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -30,6 +33,33 @@ def _device_str(prefer_cuda: bool) -> str:
         return "cpu"
 
 
+def _load_mono_16k(audio: Path) -> Any:
+    """Decode to float32 mono 16 kHz ndarray (bypasses PyAV metadata_errors clash)."""
+    import numpy as np
+
+    with tempfile.NamedTemporaryFile(suffix=".wav") as tmp:
+        subprocess.run(
+            [
+                "ffmpeg",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-y",
+                "-i",
+                str(audio),
+                "-ac",
+                "1",
+                "-ar",
+                "16000",
+                tmp.name,
+            ],
+            check=True,
+        )
+        with wave.open(tmp.name, "rb") as w:
+            frames = w.readframes(w.getnframes())
+            return np.frombuffer(frames, dtype=np.int16).astype(np.float32) / 32768.0
+
+
 def _faster_whisper(
     audio: Path,
     *,
@@ -44,11 +74,13 @@ def _faster_whisper(
     device = _device_str(prefer_cuda)
     compute = compute_cuda if device == "cuda" else compute_cpu
     key = f"fw:{model_name}:{device}:{compute}"
+    notes: list[str] = []
     if key not in _model_cache:
         _model_cache[key] = WhisperModel(model_name, device=device, compute_type=compute)
     model = _model_cache[key]
+    samples = _load_mono_16k(audio)
     segments, info = model.transcribe(
-        str(audio),
+        samples,
         language=language,
         beam_size=1,
         vad_filter=True,
@@ -59,7 +91,7 @@ def _faster_whisper(
         language=getattr(info, "language", language),
         backend="faster-whisper",
         model=model_name,
-        notes=[],
+        notes=notes,
     )
 
 
@@ -84,9 +116,9 @@ def _transformers_whisper(
     pipe = _model_cache[key]
     kwargs: dict[str, Any] = {"generate_kwargs": {}}
     if language:
-        # transformers whisper uses language names sometimes; pass code when supported
         kwargs["generate_kwargs"]["language"] = language
-    out = pipe(str(audio), **kwargs)
+    samples = _load_mono_16k(audio)
+    out = pipe(samples, **kwargs)
     text = out["text"] if isinstance(out, dict) else str(out)
     return AsrResult(
         text=str(text).strip(),
@@ -110,7 +142,6 @@ def transcribe_clip(
     model = str(lang_asr.get("model") or "large-v3")
     notes: list[str] = []
 
-    # Map Navi codes to Whisper language codes
     whisper_lang = {"nb": "no", "zh": "zh", "ja": "ja", "ar": "ar", "en": "en"}.get(
         lang_code, lang_code
     )
@@ -148,7 +179,6 @@ def transcribe_clip(
                 )
             except Exception as cuda_exc:  # noqa: BLE001
                 notes.append(f"CUDA/ASR retry on CPU after: {cuda_exc}")
-                # Drop any cached CUDA model that may be pinning VRAM
                 _model_cache.clear()
                 try:
                     import torch

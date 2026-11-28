@@ -1,0 +1,157 @@
+lang_code: fr
+language_folder: french
+reviewed: false
+review_status: unreviewed
+template_source: either
+template_commit: 4d8b2061b566412ce61eb8a2001b7cfa2392356a
+phrases:
+  roundabout:
+    text: Prendre le giratoire
+    reviewed: false
+  first:
+    text: première
+    reviewed: false
+  second:
+    text: seconde
+    reviewed: false
+  third:
+    text: troisième
+    reviewed: false
+  cross:
+    text: '[DRAFT cross]'
+    reviewed: false
+  left:
+    text: à gauche
+    reviewed: false
+  right:
+    text: à droite
+    reviewed: false
+  u_turn:
+    text: demi-tour
+    reviewed: false
+  straight:
+    text: tout droit
+    reviewed: false
+  continue:
+    text: Tourner
+    reviewed: false
+  exit:
+    text: '[DRAFT exit]'
+    reviewed: false
+  merge:
+    text: S’insérer
+    reviewed: false
+  keep_left:
+    text: Tenir la gauche
+    reviewed: false
+  keep_right:
+    text: Tenir la droite
+    reviewed: false
+  arrive:
+    text: Vous êtes arrivé à votre destination
+    reviewed: false
+  destination:
+    text: Vous êtes arrivé à votre destination
+    reviewed: false
+  zero:
+    text: '[DRAFT zero]'
+    reviewed: false
+  one:
+    text: '[DRAFT one]'
+    reviewed: false
+  two:
+    text: '[DRAFT two]'
+    reviewed: false
+  three:
+    text: Vous êtes arrivé à votre destination
+    reviewed: false
+  four:
+    text: '[DRAFT four]'
+    reviewed: false
+  five:
+    text: '[DRAFT five]'
+    reviewed: false
+  six:
+    text: sixième
+    reviewed: false
+  seven:
+    text: '[DRAFT seven]'
+    reviewed: false
+  eight:
+    text: '[DRAFT eight]'
+    reviewed: false
+  nine:
+    text: Tenir la droite
+    reviewed: false
+  ten:
+    text: Tenir la droite
+    reviewed: false
+  eleven:
+    text: '[DRAFT eleven]'
+    reviewed: false
+  twelve:
+    text: '[DRAFT twelve]'
+    reviewed: false
+  thirteen:
+    text: '[DRAFT thirteen]'
+    reviewed: false
+  fourteen:
+    text: '[DRAFT fourteen]'
+    reviewed: false
+  fifteen:
+    text: '[DRAFT fifteen]'
+    reviewed: false
+  sixteen:
+    text: '[DRAFT sixteen]'
+    reviewed: false
+  seventeen:
+    text: '[DRAFT seventeen]'
+    reviewed: false
+  eighteen:
+    text: '[DRAFT eighteen]'
+    reviewed: false
+  nineteen:
+    text: '[DRAFT nineteen]'
+    reviewed: false
+  twenty:
+    text: '[DRAFT twenty]'
+    reviewed: false
+  thirty:
+    text: '[DRAFT thirty]'
+    reviewed: false
+  forty:
+    text: '[DRAFT forty]'
+    reviewed: false
+  fifty:
+    text: '[DRAFT fifty]'
+    reviewed: false
+  sixty:
+    text: '[DRAFT sixty]'
+    reviewed: false
+  seventy:
+    text: '[DRAFT seventy]'
+    reviewed: false
+  eighty:
+    text: '[DRAFT eighty]'
+    reviewed: false
+  ninety:
+    text: '[DRAFT ninety]'
+    reviewed: false
+  hundred:
+    text: '[DRAFT hundred]'
+    reviewed: false
+  thousand:
+    text: '[DRAFT thousand]'
+    reviewed: false
+  meters:
+    text: '[DRAFT meters]'
+    reviewed: false
+  kilometers:
+    text: '[DRAFT kilometers]'
+    reviewed: false
+  in:
+    text: Faire demi-tour à la fin de la route
+    reviewed: false
+  then:
+    text: '[DRAFT then]'
+    reviewed: false

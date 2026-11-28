@@ -1,0 +1,157 @@
+lang_code: ja
+language_folder: japanese
+reviewed: false
+review_status: unreviewed
+template_source: either
+template_commit: 4d8b2061b566412ce61eb8a2001b7cfa2392356a
+phrases:
+  roundabout:
+    text: 環状交差点に入る
+    reviewed: false
+  first:
+    text: 1つ目の
+    reviewed: false
+  second:
+    text: 2つ目の
+    reviewed: false
+  third:
+    text: 3つ目の
+    reviewed: false
+  cross:
+    text: the crosswalk
+    reviewed: false
+  left:
+    text: 左
+    reviewed: false
+  right:
+    text: 右
+    reviewed: false
+  u_turn:
+    text: Uターン
+    reviewed: false
+  straight:
+    text: 直進
+    reviewed: false
+  continue:
+    text: に曲がる
+    reviewed: false
+  exit:
+    text: '[DRAFT exit]'
+    reviewed: false
+  merge:
+    text: に合流です
+    reviewed: false
+  keep_left:
+    text: 左車線を進む
+    reviewed: false
+  keep_right:
+    text: 右車線を進む
+    reviewed: false
+  arrive:
+    text: 目的地に到着しました
+    reviewed: false
+  destination:
+    text: '[DRAFT destination]'
+    reviewed: false
+  zero:
+    text: '[DRAFT zero]'
+    reviewed: false
+  one:
+    text: '[DRAFT one]'
+    reviewed: false
+  two:
+    text: '[DRAFT two]'
+    reviewed: false
+  three:
+    text: '[DRAFT three]'
+    reviewed: false
+  four:
+    text: '[DRAFT four]'
+    reviewed: false
+  five:
+    text: '[DRAFT five]'
+    reviewed: false
+  six:
+    text: '[DRAFT six]'
+    reviewed: false
+  seven:
+    text: '[DRAFT seven]'
+    reviewed: false
+  eight:
+    text: '[DRAFT eight]'
+    reviewed: false
+  nine:
+    text: '[DRAFT nine]'
+    reviewed: false
+  ten:
+    text: ways intersection
+    reviewed: false
+  eleven:
+    text: '[DRAFT eleven]'
+    reviewed: false
+  twelve:
+    text: '[DRAFT twelve]'
+    reviewed: false
+  thirteen:
+    text: '[DRAFT thirteen]'
+    reviewed: false
+  fourteen:
+    text: '[DRAFT fourteen]'
+    reviewed: false
+  fifteen:
+    text: '[DRAFT fifteen]'
+    reviewed: false
+  sixteen:
+    text: '[DRAFT sixteen]'
+    reviewed: false
+  seventeen:
+    text: '[DRAFT seventeen]'
+    reviewed: false
+  eighteen:
+    text: '[DRAFT eighteen]'
+    reviewed: false
+  nineteen:
+    text: '[DRAFT nineteen]'
+    reviewed: false
+  twenty:
+    text: '[DRAFT twenty]'
+    reviewed: false
+  thirty:
+    text: '[DRAFT thirty]'
+    reviewed: false
+  forty:
+    text: '[DRAFT forty]'
+    reviewed: false
+  fifty:
+    text: '[DRAFT fifty]'
+    reviewed: false
+  sixty:
+    text: '[DRAFT sixty]'
+    reviewed: false
+  seventy:
+    text: '[DRAFT seventy]'
+    reviewed: false
+  eighty:
+    text: '[DRAFT eighty]'
+    reviewed: false
+  ninety:
+    text: '[DRAFT ninety]'
+    reviewed: false
+  hundred:
+    text: '[DRAFT hundred]'
+    reviewed: false
+  thousand:
+    text: '[DRAFT thousand]'
+    reviewed: false
+  meters:
+    text: '[DRAFT meters]'
+    reviewed: false
+  kilometers:
+    text: '[DRAFT kilometers]'
+    reviewed: false
+  in:
+    text: '[DRAFT in]'
+    reviewed: false
+  then:
+    text: '[DRAFT then]'
+    reviewed: false

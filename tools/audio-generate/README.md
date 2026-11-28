@@ -246,9 +246,11 @@ Authoring-time only (`--qc`, `--qc-references`, `--qc-audition`). Nothing here s
 |---|---|
 | ASR round-trip (WER/CER) | Extra / missing / wrong words (e.g. trailing English "now") |
 | Word timing / VAD | Leading/trailing bleed, multi-region single-word clips, assembled merge/long gaps |
-| ffmpeg ebur128 / silencedetect / astats | Wrong loudness, clipping, silence, noise floor |
+| ffmpeg ebur128 / silencedetect / astats | Wrong loudness, clipping, silence, noise floor (RMS measured on silent slices only) |
 | TorchAudio Squim (when available) | Objective STOI/PESQ/SI-SDR estimates |
 | DNSMOS / NISQA / Brouhaha | Optional; skipped cleanly if not installed |
+
+**Aligners (this host):** WhisperX is optional and not installed by default — `en`/`nb` fall back to Silero VAD + duration (no word-level bleed times). Other languages always use VAD+duration until an aligner with a clear open licence is wired. MFA Norwegian models were not installed (licence/size gate).
 
 Short single-word clips (≤2 syllables): ASR mismatch alone is **WARN** (listen), not FAIL, unless timing/VAD also fails.
 

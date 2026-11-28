@@ -112,11 +112,18 @@ def run_qc_pack(
     spec = SPECS[lang_code]
     genders = genders or ["male", "female"]
     root = out_root or default_out_dir()
-    candidates = []
+    # Prefer published/reviewed packs; fall back to unreviewed / machine_checked.
+    candidates = [root / spec.folder]
     if prefer_unreviewed:
         candidates.append(root / "unreviewed" / spec.folder)
-    candidates.append(root / spec.folder)
-    pack_dir = next((p for p in candidates if p.is_dir()), None)
+    candidates.append(root / "machine_checked" / spec.folder)
+    pack_dir = None
+    for p in candidates:
+        if not p.is_dir():
+            continue
+        if any((p / "male").glob("*.*")) or any((p / "female").glob("*.*")):
+            pack_dir = p
+            break
     if pack_dir is None:
         raise SystemExit(f"No pack directory for {lang_code} under {root}")
 
@@ -248,26 +255,28 @@ def run_qc_references(lang_code: str | None = None) -> list[Path]:
 
 def run_qc_audition(lang_code: str) -> Path:
     """QC assembled/ and whole/ trees under build/audition/<folder>/."""
-    assert_generate_allowed(lang_code, action="qc-audition synthesis path") if False else None
     # Audition QC does not synthesise; allow any lang that has audition audio.
+    from navi_voicegen.assembled_audition import NB_ASSEMBLED_SENTENCES
+
     spec = SPECS[lang_code]
     root = repo_root() / "build" / "audition" / spec.folder
     if not root.is_dir():
         raise SystemExit(f"No audition directory: {root}")
     cfg = load_qc_config()
     phrases = _phrase_map(lang_code)
+    sentence_by_slug = {slug: (keys, whole) for slug, keys, whole in NB_ASSEMBLED_SENTENCES}
     clips: list[dict[str, Any]] = []
     for kind in ("assembled", "whole"):
-        for gender_dir in sorted((root / kind).glob("*")) if (root / kind).exists() else []:
-            if not gender_dir.is_dir():
-                # files may be directly under kind/
-                continue
-        # files can be kind/*.opus or kind/<gender>/*.opus
         paths = list((root / kind).rglob("*.opus")) + list((root / kind).rglob("*.mp3"))
         for path in paths:
             key = path.stem
+            assembled_keys = None
             expected = phrases.get(key) or key.replace("_", " ")
-            assembled_keys = key.split("__") if "__" in key else None
+            if key in sentence_by_slug:
+                assembled_keys, whole_text = sentence_by_slug[key]
+                expected = whole_text if kind == "whole" else " ".join(
+                    phrases.get(k, k) for k in assembled_keys
+                )
             row = evaluate_clip(
                 lang_code=lang_code,
                 concept_key=f"{kind}/{key}",
@@ -275,9 +284,11 @@ def run_qc_audition(lang_code: str) -> Path:
                 audio=path,
                 gender=path.parent.name if path.parent.name in ("male", "female") else "mixed",
                 cfg=cfg,
-                assembled_keys=assembled_keys,
+                assembled_keys=assembled_keys if kind == "assembled" else None,
             )
             row["audition_kind"] = kind
+            if assembled_keys:
+                row["assembled_keys"] = assembled_keys
             clips.append(row)
     out = qc_root(repo_root(), spec.folder) / "audition"
     write_gender_json(out / "report.json", {"lang_code": lang_code, "clips": clips})

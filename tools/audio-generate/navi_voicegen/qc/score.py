@@ -87,7 +87,8 @@ def decide_status(
 
     # ffmpeg loudness / clipping / silence
     lufs = ffmpeg.get("integrated_lufs")
-    if lufs is not None:
+    # Ignore ebur128 placeholders / near-silent clips (e.g. -70 LUFS).
+    if lufs is not None and lufs > -50:
         target = float(thr.get("target_lufs", -16))
         tol_l = float(thr.get("lufs_tolerance", 3.5))
         if abs(lufs - target) > tol_l:

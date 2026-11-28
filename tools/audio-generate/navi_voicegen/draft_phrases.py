@@ -5,12 +5,53 @@ from __future__ import annotations
 import json
 import re
 from pathlib import Path
+from typing import Any
 
 from navi_voicegen.languages import SPECS
 from navi_voicegen.paths import tool_root
 from navi_voicegen.phrases import PhraseEntry, PhraseFile, phrases_dir, write_phrase_file
 
-# voice-guidance.md §5 concept keys → search hints in flattened OSRM/Valhalla strings.
+# Prefer structural paths in OSRM v5 / Valhalla locales over English-hint search.
+OSRM_PATHS: dict[str, list[tuple[str, ...]]] = {
+    "left": [("v5", "constants", "modifier", "left")],
+    "right": [("v5", "constants", "modifier", "right")],
+    "straight": [("v5", "constants", "modifier", "straight")],
+    "u_turn": [("v5", "constants", "modifier", "uturn")],
+    "first": [("v5", "constants", "ordinalize", "1")],
+    "second": [("v5", "constants", "ordinalize", "2")],
+    "third": [("v5", "constants", "ordinalize", "3")],
+    "continue": [
+        ("v5", "continue", "default", "default"),
+        ("v5", "continue", "default", "straight"),
+    ],
+    "arrive": [
+        ("v5", "arrive", "default", "default"),
+        ("v5", "arrive", "default"),
+    ],
+    "roundabout": [
+        ("v5", "roundabout", "default", "default"),
+        ("v5", "rotary", "default", "default"),
+    ],
+    "exit": [
+        ("v5", "off_ramp", "default", "default"),
+        ("v5", "exit", "default", "default"),
+    ],
+    "merge": [("v5", "merge", "default", "default")],
+    "keep_left": [
+        ("v5", "constants", "lanes", "ox"),
+        ("v5", "fork", "default", "left"),
+    ],
+    "keep_right": [
+        ("v5", "constants", "lanes", "xo"),
+        ("v5", "fork", "default", "right"),
+    ],
+    "destination": [
+        ("v5", "arrive", "default", "destination"),
+        ("v5", "arrive", "default", "name"),
+    ],
+}
+
+# Fallback English/Norwegian hints when structural path missing (legacy).
 CONCEPT_OSRM_HINTS: dict[str, list[str]] = {
     "roundabout": ["roundabout", "rundkjøring"],
     "first": ["first", "første", "1."],
@@ -83,7 +124,7 @@ def _load_valhalla_lang(tag: str) -> dict | None:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def _flatten_strings(obj, out: list[str]) -> None:
+def _flatten_strings(obj: Any, out: list[str]) -> None:
     if isinstance(obj, str):
         out.append(obj)
     elif isinstance(obj, dict):
@@ -92,6 +133,42 @@ def _flatten_strings(obj, out: list[str]) -> None:
     elif isinstance(obj, list):
         for v in obj:
             _flatten_strings(v, out)
+
+
+def _dig(obj: Any, path: tuple[str, ...]) -> Any:
+    cur = obj
+    for key in path:
+        if not isinstance(cur, dict) or key not in cur:
+            return None
+        cur = cur[key]
+    return cur
+
+
+def _clean_template(text: str) -> str:
+    text = re.sub(r"\{[^}]+\}", "", text)
+    text = re.sub(r"\s+", " ", text).strip(" ,.;:")
+    return text.strip()
+
+
+def _pick_structural(osrm: dict | None, valh: dict | None, concept: str) -> str | None:
+    for src in (osrm, valh):
+        if not src:
+            continue
+        for path in OSRM_PATHS.get(concept, []):
+            hit = _dig(src, path)
+            if isinstance(hit, str) and hit.strip():
+                cleaned = _clean_template(hit)
+                if cleaned:
+                    return cleaned
+            if isinstance(hit, dict):
+                # Prefer default / name-less string leaves
+                for key in ("default", "name", "destination"):
+                    leaf = hit.get(key)
+                    if isinstance(leaf, str) and leaf.strip():
+                        cleaned = _clean_template(leaf)
+                        if cleaned:
+                            return cleaned
+    return None
 
 
 def _pick_phrase(strings: list[str], hints: list[str]) -> str | None:
@@ -103,7 +180,7 @@ def _pick_phrase(strings: list[str], hints: list[str]) -> str | None:
     for hint in hints:
         for original, low in lowered:
             if hint in low:
-                return re.sub(r"\{[^}]+\}", "", original).strip()
+                return _clean_template(original)
     return None
 
 
@@ -121,6 +198,11 @@ def draft_language(lang_code: str) -> Path:
     valh = None
     if spec.template_source in ("valhalla", "either") and spec.template_tag:
         valh = _load_valhalla_lang(spec.template_tag)
+        # Valhalla often uses BCP47 tags (fr-FR, ar-SA, …)
+        if valh is None and "-" not in (spec.template_tag or ""):
+            for cand in _cache_root().joinpath("valhalla", "locales").glob(f"{spec.template_tag}-*.json"):
+                valh = json.loads(cand.read_text(encoding="utf-8"))
+                break
     if spec.template_source == "osrm" and osrm is None:
         raise SystemExit(f"OSRM template {spec.template_tag!r} not found in cache")
     if spec.template_source == "valhalla" and valh is None:
@@ -151,7 +233,11 @@ def draft_language(lang_code: str) -> Path:
 
     entries: list[PhraseEntry] = []
     for concept, hints in CONCEPT_OSRM_HINTS.items():
-        text = _pick_phrase(strings, hints) or f"[DRAFT {concept}]"
+        text = (
+            _pick_structural(osrm, valh, concept)
+            or _pick_phrase(strings, hints)
+            or f"[DRAFT {concept}]"
+        )
         entries.append(
             PhraseEntry(concept_key=concept, text=text, reviewed=False, pack_style=None)
         )

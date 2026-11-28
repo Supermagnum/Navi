@@ -1,0 +1,157 @@
+lang_code: ru
+language_folder: russian
+reviewed: false
+review_status: unreviewed
+template_source: either
+template_commit: 4d8b2061b566412ce61eb8a2001b7cfa2392356a
+phrases:
+  roundabout:
+    text: Продолжите движение по круговой развязке
+    reviewed: false
+  first:
+    text: первый
+    reviewed: false
+  second:
+    text: второй
+    reviewed: false
+  third:
+    text: третий
+    reviewed: false
+  cross:
+    text: '[DRAFT cross]'
+    reviewed: false
+  left:
+    text: налево
+    reviewed: false
+  right:
+    text: направо
+    reviewed: false
+  u_turn:
+    text: на разворот
+    reviewed: false
+  straight:
+    text: прямо
+    reviewed: false
+  continue:
+    text: Двигайтесь
+    reviewed: false
+  exit:
+    text: '[DRAFT exit]'
+    reviewed: false
+  merge:
+    text: Перестройтесь
+    reviewed: false
+  keep_left:
+    text: Держитесь левее
+    reviewed: false
+  keep_right:
+    text: Держитесь правее
+    reviewed: false
+  arrive:
+    text: Вы прибыли в пункт назначения
+    reviewed: false
+  destination:
+    text: '[DRAFT destination]'
+    reviewed: false
+  zero:
+    text: '[DRAFT zero]'
+    reviewed: false
+  one:
+    text: '[DRAFT one]'
+    reviewed: false
+  two:
+    text: '[DRAFT two]'
+    reviewed: false
+  three:
+    text: '[DRAFT three]'
+    reviewed: false
+  four:
+    text: '[DRAFT four]'
+    reviewed: false
+  five:
+    text: '[DRAFT five]'
+    reviewed: false
+  six:
+    text: '[DRAFT six]'
+    reviewed: false
+  seven:
+    text: '[DRAFT seven]'
+    reviewed: false
+  eight:
+    text: '[DRAFT eight]'
+    reviewed: false
+  nine:
+    text: '[DRAFT nine]'
+    reviewed: false
+  ten:
+    text: ways intersection
+    reviewed: false
+  eleven:
+    text: '[DRAFT eleven]'
+    reviewed: false
+  twelve:
+    text: '[DRAFT twelve]'
+    reviewed: false
+  thirteen:
+    text: '[DRAFT thirteen]'
+    reviewed: false
+  fourteen:
+    text: '[DRAFT fourteen]'
+    reviewed: false
+  fifteen:
+    text: '[DRAFT fifteen]'
+    reviewed: false
+  sixteen:
+    text: '[DRAFT sixteen]'
+    reviewed: false
+  seventeen:
+    text: '[DRAFT seventeen]'
+    reviewed: false
+  eighteen:
+    text: '[DRAFT eighteen]'
+    reviewed: false
+  nineteen:
+    text: '[DRAFT nineteen]'
+    reviewed: false
+  twenty:
+    text: '[DRAFT twenty]'
+    reviewed: false
+  thirty:
+    text: '[DRAFT thirty]'
+    reviewed: false
+  forty:
+    text: '[DRAFT forty]'
+    reviewed: false
+  fifty:
+    text: '[DRAFT fifty]'
+    reviewed: false
+  sixty:
+    text: '[DRAFT sixty]'
+    reviewed: false
+  seventy:
+    text: '[DRAFT seventy]'
+    reviewed: false
+  eighty:
+    text: '[DRAFT eighty]'
+    reviewed: false
+  ninety:
+    text: '[DRAFT ninety]'
+    reviewed: false
+  hundred:
+    text: '[DRAFT hundred]'
+    reviewed: false
+  thousand:
+    text: '[DRAFT thousand]'
+    reviewed: false
+  meters:
+    text: '[DRAFT meters]'
+    reviewed: false
+  kilometers:
+    text: '[DRAFT kilometers]'
+    reviewed: false
+  in:
+    text: '[DRAFT in]'
+    reviewed: false
+  then:
+    text: '[DRAFT then]'
+    reviewed: false

@@ -99,7 +99,7 @@ def qc_with_retries(
             elif best.get("status") == "FAIL" and (row.get("wer") or 1) < (best.get("wer") or 1):
                 best = row
         best["attempts"] = attempts
-        # rewrite single clip entry in gender report
+        # rewrite single clip entry in gender report before final refresh
         path = root / gender / "report.json"
         data = json.loads(path.read_text(encoding="utf-8"))
         for i, c in enumerate(data.get("clips") or []):
@@ -108,5 +108,35 @@ def qc_with_retries(
                 break
         path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
-    # Refresh summary markdown
-    return run_qc_pack(lang_code, genders=genders, out_root=out_root)
+    # Refresh scores, then restore attempt history wiped by re-eval.
+    attempt_map = {
+        (c["gender"], c["concept_key"]): c.get("attempts") or []
+        for c in fails
+        if c.get("attempts")
+    }
+    # Also keep attempts from rewritten reports
+    for gender in genders:
+        path = root / gender / "report.json"
+        if not path.is_file():
+            continue
+        data = json.loads(path.read_text(encoding="utf-8"))
+        for c in data.get("clips") or []:
+            att = c.get("attempts") or []
+            if att:
+                attempt_map[(c["gender"], c["concept_key"])] = att
+
+    report = run_qc_pack(lang_code, genders=genders, out_root=out_root)
+    for gender in genders:
+        path = root / gender / "report.json"
+        if not path.is_file():
+            continue
+        data = json.loads(path.read_text(encoding="utf-8"))
+        changed = False
+        for c in data.get("clips") or []:
+            att = attempt_map.get((c.get("gender"), c.get("concept_key")))
+            if att:
+                c["attempts"] = att
+                changed = True
+        if changed:
+            path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    return report

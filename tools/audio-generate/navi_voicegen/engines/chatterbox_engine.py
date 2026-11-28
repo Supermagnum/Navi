@@ -101,8 +101,18 @@ def _get_model(device: str):
     import torch
     from chatterbox.mtl_tts import ChatterboxMultilingualTTS
 
+    from navi_voicegen.deps import resolve_device
+
     _ensure_perth_watermarker()
-    dev = torch.device(device)
+    resolved = resolve_device(device)
+    # CUDA_VISIBLE_DEVICES="" makes cuda appear available but unusable — prefer cpu then.
+    if resolved == "cuda":
+        try:
+            if not torch.cuda.is_available():
+                resolved = "cpu"
+        except Exception:
+            resolved = "cpu"
+    dev = torch.device(resolved)
     key = str(dev)
     if key not in _model_cache:
         _model_cache[key] = ChatterboxMultilingualTTS.from_pretrained(dev)
