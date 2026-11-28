@@ -18,6 +18,7 @@ import uniffi.navi.comapsNativeAvailable
 import uniffi.navi.comapsSessionIsOpen
 import uniffi.navi.comapsSessionRoute
 import uniffi.navi.comapsSessionSetAvoidOptions
+import uniffi.navi.comapsSessionSetAvoidTunnels
 import uniffi.navi.comapsSessionSetBikeWetland
 import uniffi.navi.comapsSessionSetOptimize
 import uniffi.navi.comapsSessionSetTurnsLocale
@@ -305,6 +306,8 @@ object MwmProductionPlanner {
                 avoidFerry = avoidFerries,
                 avoidDirty = false,
             )
+            // Soft ×500 in the car estimator (RoutingOptions has no Tunnel bit).
+            comapsSessionSetAvoidTunnels(avoidTunnels)
             comapsSessionSetOptimize(
                 if (preferNonMotorway) {
                     FfiComapsOptimize.PREFER_NON_MOTORWAY
@@ -862,7 +865,9 @@ object MwmProductionPlanner {
                 simulating -> listOf(1_500.0)
                 hikingLike ->
                     listOf(1_500.0, 3_000.0, 5_000.0, 8_000.0, 12_000.0, 16_000.0, 20_000.0)
-                else -> listOf(1_500.0, 3_000.0, 5_000.0)
+                // Car / motorcycle: widen past 5 km so parallel surface roads
+                // off E6 (Skarpsnotunnelen corridor) are reachable as vias.
+                else -> listOf(1_500.0, 3_000.0, 5_000.0, 8_000.0, 12_000.0)
             }
         val sides = if (simulating) listOf(1.0) else listOf(1.0, -1.0)
         // A multi-hundred-km hiking corridor with many tunnels must not run
@@ -873,14 +878,16 @@ object MwmProductionPlanner {
                 simulating -> 2
                 longCorridor -> 8
                 hikingLike -> 36
-                else -> 12
+                else -> 20
             }
         val maxRounds =
             when {
                 simulating -> 1
                 longCorridor -> 4
                 hikingLike -> 8
-                else -> 3
+                // Enough rounds to clear Espa→Dombås E6 tunnels one-by-one,
+                // including after skipping a stuck longer run.
+                else -> 12
             }
         var current = base
         var currentTurns = lastTurnsJson
@@ -892,13 +899,19 @@ object MwmProductionPlanner {
         var spliceAccepts = 0
         var skipOnlyContinuations = 0
         val seenDetours = HashSet<String>()
+        val skippedTunnelKeys = HashSet<String>()
         val offsetsTried = ArrayList<String>()
         val primarySide = sides.first()
         val otherSide = if (sides.size > 1) sides[1] else null
 
         while (currentCount > 0 && rounds < maxRounds) {
             rounds++
-            val target = longestTunnelRun(currentTurns, current.routePolyline)
+            val target =
+                longestTunnelRun(
+                    currentTurns,
+                    current.routePolyline,
+                    skipKeys = skippedTunnelKeys,
+                )
             val anchors = target?.anchors.orEmpty()
             if (target == null || anchors.isEmpty()) {
                 if (rounds == 1) {
@@ -911,6 +924,7 @@ object MwmProductionPlanner {
                 }
                 break
             }
+            val targetSkipKey = tunnelRunSkipKey(target)
             totalMids = maxOf(totalMids, anchors.size)
             val pts = decodePolylinePairs(current.routePolyline)
             if (pts.size < 2) break
@@ -1177,6 +1191,19 @@ object MwmProductionPlanner {
             }
             lastTurnsJson = currentTurns
             stalledRounds++
+            // Skip this stuck run and keep spending budget on the next-longest
+            // leftover. Aborting on the first stall left short avoidable tunnels
+            // (Skarpsnotunnelen) on Espa→Dombås when a longer run would not cut.
+            if (skippedTunnelKeys.add(targetSkipKey)) {
+                Log.i(
+                    TAG,
+                    "mwm tunnel avoid skip stuck run key=$targetSkipKey " +
+                        "len_m=${"%.0f".format(Locale.US, maxRunM)} " +
+                        "leftover=$currentCount",
+                )
+                skipOnlyContinuations = 0
+                continue
+            }
             // Hiking: one extra sweep after a stall; allow a second when the
             // leftover is a short covered passage (micro-offset pass).
             val stallBudget = if (hikingLike && maxRunM > 0.0 && maxRunM < 500.0) 3 else 2
@@ -1357,6 +1384,7 @@ object MwmProductionPlanner {
         turnsJson: String,
         polyline: String,
         fractions: List<Double> = listOf(0.15, 0.5, 0.85),
+        skipKeys: Set<String> = emptySet(),
     ): TunnelRunTarget? {
         val samples = samplePolylineKm(polyline)
         if (samples.size < 2) return null
@@ -1380,9 +1408,10 @@ object MwmProductionPlanner {
                     endM = runEnd * 1000.0,
                     anchors = anchors,
                 )
+            runStart = -1.0
+            if (skipKeys.contains(tunnelRunSkipKey(candidate))) return
             val previous = best
             if (previous == null || candidate.lengthM > previous.lengthM) best = candidate
-            runStart = -1.0
         }
         for (i in 0 until source.length()) {
             val o = source.optJSONObject(i) ?: continue

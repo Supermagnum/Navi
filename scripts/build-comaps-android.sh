@@ -31,8 +31,16 @@ git clean -fd -- libs/routing/navi_wetland_cost.cpp libs/routing/navi_wetland_co
 while IFS= read -r patch || [[ -n "$patch" ]]; do
   [[ -z "$patch" || "$patch" =~ ^# ]] && continue
   echo "Applying $patch"
-  git apply --whitespace=nowarn "${ROOT}/patches/comaps/${patch}"
+  # Prefer patch(1): some series hunks (0012/0013) are rejected by git-apply
+  # as "corrupt" / "fragment without header" even though they apply cleanly.
+  if ! patch -p1 --forward --batch < "${ROOT}/patches/comaps/${patch}"; then
+    echo "error: failed to apply ${patch}" >&2
+    exit 1
+  fi
 done < "${ROOT}/patches/comaps/series"
+# Keep tunnel soft-avoid header in sync with the patches/ copy (0014 may lag).
+install -m 0644 "${ROOT}/patches/comaps/navi_tunnel_access.hpp" \
+  "${SRC}/libs/routing/navi_tunnel_access.hpp"
 
 # The C ABI shim has one source of truth: native/comaps_shim. Patch 0002 only creates the file in the
 # CoMaps tree (an older copy); the repository version (Phase 5 search additions plus the drape changes that

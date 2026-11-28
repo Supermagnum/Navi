@@ -1,0 +1,82 @@
+From: Navi
+Subject: [PATCH] navi: car soft-avoid tunnels (×500) when UI toggle is on
+
+CoMaps RoutingOptions has no Tunnel bit. Soft-avoid via detours alone can
+abort after one stuck long tunnel and leave shorter avoidable tunnels
+(Skarpsnotunnelen on Espa→Dombås). Apply a finite car-estimator penalty so
+the first-pass route prefers surface roads when an alternative exists.
+
+Depends on 0013 (RoadGeometry::IsTunnel + navi_tunnel_access.hpp).
+
+---
+--- a/libs/routing/edge_estimator.cpp
++++ b/libs/routing/edge_estimator.cpp
+@@ -817,7 +817,9 @@
+   }
+ 
+   // Navi: posted vehicle limits (x1e6 HardAvoid - no impassable API on CarEstimator).
+-  return navi_spike::ApplyVehicleLimitCost(segment, result);
++  // Navi: soft-avoid tunnels (×500) when the UI toggle is on.
++  return navi_spike::ApplyCarTunnelSoftAvoidCost(
++      road, navi_spike::ApplyVehicleLimitCost(segment, result));
+ }
+ 
+ // EdgeEstimator -----------------------------------------------------------------------------------
+--- a/libs/routing/navi_tunnel_access.hpp
++++ b/libs/routing/navi_tunnel_access.hpp
+@@ -1,22 +1,39 @@
+ #pragma once
+-// Navi non-motor tunnel access for CoMaps Pedestrian/Bicycle estimators.
++// Navi tunnel access / soft-avoid for CoMaps estimators.
+ //
+-// Product rule: hiking / bicycle / e-bike must not use a tunnel unless it has
++// Non-motor (Pedestrian / Bicycle): HardAvoid ×1e6 unless the tunnel has
+ // at least one of:
+ //   - hwtag|yesfoot (hiking) or hwtag|yesbicycle (bike)  [foot/bicycle=yes|designated]
+ //   - a sidewalk type (highway|footway|sidewalk), or yesfoot from sidewalk=* encoding
+ //   - highway = footway / cycleway / path
+-// Otherwise HardAvoid ×1e6 (same pattern as wetland / vehicle limits).
++//
++// Car (soft avoid when UI toggle is on): ×kTunnelSoftAvoidMult. Finite so
++// tunnel-only destinations stay reachable; severe enough that short E6
++// tunnels (Skarpsnotunnelen) lose to a surface alternative.
+ 
+ #include "routing/geometry.hpp"
+ #include "routing/segment.hpp"
+ 
+ #include "routing_common/vehicle_model.hpp"
+ 
++#include <atomic>
++
+ namespace navi_spike
+ {
+ 
+ inline constexpr double kTunnelHardAvoidMult = 1.0e6;
++/** Match Rust `TUNNEL_AVOID_PENALTY_MULT` — short motorway tunnels stay cheap at ×50. */
++inline constexpr double kTunnelSoftAvoidMult = 500.0;
++
++inline std::atomic<bool> & AvoidTunnelsSoftFlag()
++{
++  static std::atomic<bool> flag{false};
++  return flag;
++}
++
++inline void SetAvoidTunnelsSoft(bool on) { AvoidTunnelsSoftFlag().store(on, std::memory_order_relaxed); }
++
++inline bool AvoidTunnelsSoftEnabled() { return AvoidTunnelsSoftFlag().load(std::memory_order_relaxed); }
+ 
+ inline bool IsPedestrianOrCyclePathHighway(std::optional<routing::HighwayType> hw)
+ {
+@@ -65,4 +82,12 @@
+   return weightSeconds * kTunnelHardAvoidMult;
+ }
+ 
++/** Soft-avoid for car / motorcycle when the UI toggle is on. */
++inline double ApplyCarTunnelSoftAvoidCost(routing::RoadGeometry const & road, double weightSeconds)
++{
++  if (!AvoidTunnelsSoftEnabled() || !road.IsTunnel())
++    return weightSeconds;
++  return weightSeconds * kTunnelSoftAvoidMult;
++}
++
+ }  // namespace navi_spike
