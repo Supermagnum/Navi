@@ -147,10 +147,14 @@ Native review workflow:
 
 ```bash
 navi-voicegen --draft-phrases --lang nb
-navi-voicegen --review-sheet --lang nb   # → build/review/norwegian/review.{md,csv}
+navi-voicegen --review-sheet --lang nb
+# → build/review/norwegian/review-sheet.tsv (+ review.md / review.csv)
 # edit TSV/CSV (set reviewed=yes, fix text)
 navi-voicegen --apply-review build/review/norwegian/review-sheet.tsv
 ```
+
+`--export-review-sheet` is an alias of `--review-sheet` (same
+`review-sheet.tsv` / `review.md` / `review.csv` outputs).
 
 ### Pack modes (nb and others)
 
@@ -207,6 +211,7 @@ ffmpeg two-pass style chain on each clip:
 --force
 --draft-phrases
 --review-sheet
+--export-review-sheet          # alias of --review-sheet
 --apply-review FILE
 --assembled-audition
 --pack-mode-report
@@ -215,12 +220,22 @@ ffmpeg two-pass style chain on each clip:
 --voice-ref-female PATH
 --suffix TEXT
 --persona --persona-checkpoint PATH --checkpoint-license-confirmed
+--qc                           # QC existing pack clips
+--qc-audition                  # QC build/audition/<folder>/assembled|whole
+--qc-references                # QC cached voice reference clips
+--qc-retries N                 # regen attempts on FAIL (default 3; en/nb only)
+--no-qc                        # skip automatic QC after generation
+--machine-check                # text (+ audio if present); never equals reviewed
 ```
+
+Generation runs QC automatically afterward unless `--no-qc`. Use `--qc` /
+`--qc-audition` / `--qc-references` to re-check without regenerating.
 
 ## Manifest
 
 Each language writes `build/sounds/<language>/manifest.json` with per-clip
 `bytes`, `sha256`, `reviewed`, authoring engine metadata, and template commit.
+After QC, clip entries also gain a `qc` block (`status`, `wer`, `cer`, `reasons`).
 
 ## Tests
 
@@ -230,45 +245,135 @@ python3 -m pip install -e '.[engines]' pytest
 pytest
 ```
 
-## Out of scope
+## Out of scope / gitignore
 
 - Bitchin' Betty / alert / overspeed phrase families
 - On-device playback crates
-- Committing generated audio, models, venvs, or template clones
+- **Nothing from this tool ships in the app** — authoring-time only
+- Never commit downloads or generated artefacts. Repo `.gitignore` covers:
+  - `tools/audio-generate/.venv/`, `cache/`, `*.egg-info/`, `__pycache__/`
+  - generated audio (`*.wav` / `*.opus` / `*.mp3` under the tool)
+  - `build/sounds/`, `build/audition/`, `build/qc/`, `build/review/`
+  - models and ASR/MT weights downloaded into the venv/cache
 
 ## Automated audio QC
 
-Authoring-time only (`--qc`, `--qc-references`, `--qc-audition`). Nothing here ships in the app.
+Authoring-time only. Flags: `--qc`, `--qc-references`, `--qc-audition`,
+`--qc-retries`, `--no-qc`, `--machine-check`. Nothing here ships in the app.
 
-### What it catches
+### Operator examples
+
+```bash
+# After (or instead of) generation — pack QC + optional FAIL retries
+navi-voicegen --lang en --gender both --seed 42          # QC runs unless --no-qc
+navi-voicegen --qc --lang nb --gender both --qc-retries 3
+
+# Voice refs and assembled/whole audition A/B
+navi-voicegen --qc-references --lang en
+navi-voicegen --qc-audition --lang nb
+
+# Text (+ audio if pack exists) machine-check — not a native review
+navi-voicegen --machine-check --lang nb
+navi-voicegen --machine-check --lang tier1   # drafts missing Tier-1 YAMLs text-only
+```
+
+### What each check catches
 
 | Check | Catches |
 |---|---|
 | ASR round-trip (WER/CER) | Extra / missing / wrong words (e.g. trailing English "now") |
-| Word timing / VAD | Leading/trailing bleed, multi-region single-word clips, assembled merge/long gaps |
-| ffmpeg ebur128 / silencedetect / astats | Wrong loudness, clipping, silence, noise floor (RMS measured on silent slices only) |
+| Word timing / VAD | Leading/trailing bleed (needs word times), multi-region single-word clips, assembled merge (`gap < 40 ms`) / long gaps (`> 600 ms`) |
+| Duration ratio | Clip much shorter/longer than expected from syllable estimate (±40% → WARN) |
+| ffmpeg ebur128 / silencedetect / astats | Wrong loudness vs −16 LUFS (±3.5), true-peak / clipping FAIL, silence pads, noise floor (RMS on silent slices only) |
 | TorchAudio Squim (when available) | Objective STOI/PESQ/SI-SDR estimates |
-| DNSMOS / NISQA / Brouhaha | Optional; skipped cleanly if not installed |
+| DNSMOS / NISQA / Brouhaha | Optional BAK/NOI/SNR; skipped cleanly if packages not installed (ffmpeg noise floor substitutes) |
 
-**Aligners (this host):** WhisperX is optional and not installed by default — `en`/`nb` fall back to Silero VAD + duration (no word-level bleed times). Other languages always use VAD+duration until an aligner with a clear open licence is wired. MFA Norwegian models were not installed (licence/size gate).
+**Short-word ASR caveat:** clips with ≤2 syllables (see `short_clip_max_syllables`
+in [`qc.yaml`](qc.yaml)) get ASR mismatch as **WARN** (listen), not **FAIL**,
+unless timing/VAD also fails. Most number/unit fragments land here.
 
-Short single-word clips (≤2 syllables): ASR mismatch alone is **WARN** (listen), not FAIL, unless timing/VAD also fails.
+### Thresholds (defaults)
 
-### Thresholds
+Authoritative values: [`qc.yaml`](qc.yaml). Per-language overrides under
+`language_overrides` (e.g. nb CER warn 0.18; zh/ja use CER as primary).
 
-See [`qc.yaml`](qc.yaml). Per-language overrides live under `language_overrides`.
+| Signal | WARN | FAIL |
+|---|---|---|
+| WER (en/nb default) | ≥ 0.15 | ≥ 0.35 |
+| CER (primary for zh/ja) | ≥ 0.15 | ≥ 0.35 (zh/ja fail 0.25) |
+| Leading / trailing bleed | — | > 120 ms (when word times exist) |
+| Assembled gap | > 600 ms | < 40 ms (merge) |
+| Integrated LUFS | outside −16 ± 3.5 | — |
+| True peak | — | > −1.0 dBTP or clipped samples |
+| Noise floor (silent RMS) | > −45 dBFS | > −35 dBFS |
 
-### Generation allowlist
+### How to read reports
 
-Only **en** and **nb** may be synthesised this round (`generate_languages` in `qc.yaml`). Other `--lang` values for generation, audition, or `--qc-retries` refuse.
+All under gitignored `build/` (folder names, not ISO codes: `english`, `norwegian`, …):
+
+| Path | Contents |
+|---|---|
+| `build/qc/<folder>/report.md` | PASS/WARN/FAIL counts; FAIL then WARN tables, worst first |
+| `build/qc/<folder>/<gender>/report.json` | Per-clip metrics (WER/CER, ffmpeg, align, reasons) |
+| `build/qc/<folder>/references/report.md` | Voice-ref noise/VAD/clipping only (no ASR expected text) |
+| `build/qc/<folder>/audition/report.md` | Assembled + whole-phrase audition QC |
+| `build/review/<folder>/machine_check.md` | Machine-check table (back-translation, script, maneuvers) |
+| `build/review/<folder>/review-sheet.tsv` | Native listen sheet (`--review-sheet` / `--export-review-sheet`) |
+
+Read `report.md` top-down: fix **FAIL** first, then listen **WARN** (especially
+short-clip ASR). JSON is for tooling / retries; markdown is for operators.
+
+### Generation allowlist (`generate_languages`)
+
+Only **en** and **nb** may be synthesised this round (`qc.yaml` /
+`lock/manifest.json` `qc.generate_languages`). Other `--lang` values for
+generation, `--audition`, or `--qc-retries` refuse. Drafting, review sheets,
+and text-only `--machine-check` still work for Tier-1 languages.
 
 ### Machine-check vs native review
 
-`--machine-check` back-translates phrases (OPUS-MT, Apache-2.0) for operator understanding and runs script/maneuver checks. It **cannot** judge naturalness, register, or prosody. `review_status: machine_checked` is never treated as native `reviewed`; only `--apply-review` with your marked sheet sets `reviewed: true`.
+| | `--machine-check` | Native `--apply-review` |
+|---|---|---|
+| What it does | Writes `build/review/<folder>/machine_check.md` — OPUS-MT back-translation, script checks, maneuver-token heuristics; folds in audio QC status when clips exist. Does **not** edit phrase YAML or set `reviewed` | Writes `reviewed: true` + `phrases/review_records/<lang>.json` from your marked sheet |
+| Can catch | Placeholders/`[DRAFT …]`, wrong script, obvious left/right swaps, unit gloss misses | Naturalness, register, prosody, local idiom — only a human can |
+| Cannot catch | Naturalness, register, prosody, subtle mistranslation | — |
 
-### Reports
+**`machine_checked` never equals `reviewed`.** If a phrase YAML has
+`review_status: machine_checked`, generation (with `--allow-unreviewed`) writes
+under `build/sounds/machine_checked/<folder>/`, not a publishable pack. Only
+`--apply-review` after you mark the sheet sets `reviewed: true`.
 
-- `build/qc/<folder>/report.md` — PASS/WARN/FAIL summary (worst first)
-- `build/qc/<folder>/<gender>/report.json` — per-clip metrics
-- `build/review/<folder>/machine_check.md` — machine-check table
+### Aligners
+
+- **WhisperX** (BSD-4-Clause): optional. When installed, preferred for `en`/`nb`
+  word timestamps (bleed checks). Not installed by default → **Silero VAD +
+  duration** fallback (no word-level leading/trailing bleed times).
+- **Other languages:** always VAD+duration until an aligner with a clear open
+  licence is wired.
+- **MFA (Norwegian):** not installed (licence/size gate).
+
+Optional install inside the tool venv only:
+
+```bash
+# pip install whisperx   # optional word alignment; BSD-4-Clause
+```
+
+### QC tools / models / licences
+
+Recorded in [`lock/manifest.json`](lock/manifest.json) under `qc`. Summary:
+
+| Tool / model | Version / id | Licence | Notes |
+|---|---|---|---|
+| faster-whisper | 1.2.1 | MIT | Default ASR |
+| Whisper medium (CT2) | Systran/faster-whisper-medium | MIT | Fits 8GB; large-v3 often OOMs |
+| NbAiLab/nb-whisper-large | catalogued | Apache-2.0 | Preferred for nb; falls back to medium on OOM (`NB_WHISPER=1` to force) |
+| PyAV | 19.0.2 | BSD-3-Clause | Required by faster-whisper; decode bypassed via ffmpeg→ndarray |
+| silero-vad | 6.3 | MIT | Speech regions |
+| jiwer | 4.0.0 | Apache-2.0 | Optional WER helper |
+| TorchAudio Squim | via torchaudio | BSD-style | Wired when available |
+| Helsinki-NLP/opus-mt-mul-en | + sentencepiece 0.2.3 | Apache-2.0 | Machine-check back-translation |
+| NLLB | — | CC-BY-NC-4.0 | **Not used** |
+| WhisperX | — | BSD-4-Clause | **Optional / not installed by default** — VAD+duration fallback |
+| MFA (Norwegian) | — | — | **Not installed** (licence/size gate) |
+| DNSMOS / NISQA / Brouhaha | — | — | Skipped unless packages installed; ffmpeg noise floor substitutes |
 
