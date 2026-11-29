@@ -1,5 +1,6 @@
 package no.navi.app
 
+import android.content.Context
 import android.graphics.Color
 import android.util.Log
 import android.view.MotionEvent
@@ -36,7 +37,7 @@ import kotlin.math.abs
  *
  * Product path (`mwmDrapeMap`) has no DEM mesh; MapLibre Native also lacks
  * `setTerrain` mesh. Hillshade is the realistic “landscape 3D” for Mapterhorn.
- * Gestures stay on the drape (this view is disabled for hit-testing).
+ * Gestures stay on the drape — see [TouchPassThroughMapView].
  */
 @Composable
 fun DrapeMapterhornHillshadeOverlay(
@@ -85,13 +86,16 @@ fun DrapeMapterhornHillshadeOverlay(
                     .zoomGesturesEnabled(false)
                     .doubleTapGesturesEnabled(false)
                     .quickZoomGesturesEnabled(false)
-            MapView(context, opts).apply {
+            // Must subclass: OnTouchListener returning false still reaches
+            // MapView.onTouchEvent → MapGestureDetector, which consumes the
+            // stream so the CoMaps drape under this overlay never pans.
+            TouchPassThroughMapView(context, opts).apply {
                 setBackgroundColor(Color.TRANSPARENT)
-                // Skip hit-testing so the drape under this overlay keeps gestures.
-                isEnabled = false
                 isClickable = false
+                isLongClickable = false
                 isFocusable = false
-                setOnTouchListener { _, _ -> false }
+                isFocusableInTouchMode = false
+                importantForAccessibility = android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO
                 onCreate(null)
             }
         }
@@ -130,14 +134,10 @@ fun DrapeMapterhornHillshadeOverlay(
                 .fillMaxSize()
                 .testTag("drape_mapterhorn_hillshade"),
         update = { view ->
-            // Keep touch-through if MapLibre re-enables the surface.
-            view.isEnabled = false
-            view.setOnTouchListener { v, event ->
-                if (event.actionMasked == MotionEvent.ACTION_DOWN) {
-                    v.parent?.requestDisallowInterceptTouchEvent(false)
-                }
-                false
-            }
+            view.isClickable = false
+            view.isLongClickable = false
+            view.isFocusable = false
+            view.isFocusableInTouchMode = false
         },
     )
 
@@ -321,4 +321,22 @@ private fun angleDiffDeg(
     if (d > 180.0) d -= 360.0
     if (d < -180.0) d += 360.0
     return abs(d)
+}
+
+/**
+ * Visual-only MapLibre host: never claims the pointer stream.
+ *
+ * Returning false from [OnTouchListener] is not enough — [MapView.onTouchEvent]
+ * still runs [MapGestureDetector] and returns true, so Compose never delivers
+ * the gesture to [ComapsDrapeMap] underneath. Short-circuit dispatch instead.
+ */
+private class TouchPassThroughMapView(
+    context: Context,
+    options: MapLibreMapOptions,
+) : MapView(context, options) {
+    override fun dispatchTouchEvent(event: MotionEvent?): Boolean = false
+
+    override fun onInterceptTouchEvent(event: MotionEvent?): Boolean = false
+
+    override fun onTouchEvent(event: MotionEvent?): Boolean = false
 }
