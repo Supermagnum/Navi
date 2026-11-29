@@ -46,6 +46,7 @@
     <string name="settings_breaks">Breaks</string>
     <string name="settings_auto_zoom">Auto-zoom</string>
     <string name="settings_3d_experimental">3D (experimental)</string>
+    <string name="settings_3d_needs_dem">Needs DEM data downloaded.</string>
     <string name="settings_contours">Contours</string>
     <string name="settings_place_search_url">Place search service URL</string>
     <string name="action_save">Save</string>

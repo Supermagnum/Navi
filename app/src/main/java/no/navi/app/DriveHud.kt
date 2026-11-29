@@ -965,24 +965,31 @@ fun MapSettingsSheet(
                             .testTag("auto_zoom_level_in"),
                 ) { Text("+") }
             }
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text(stringResource(R.string.settings_3d_experimental), style = MaterialTheme.typography.bodySmall)
-                Switch(
-                    checked = state.optIn3d && state.vulkanAvailable,
-                    enabled = state.vulkanAvailable,
-                    onCheckedChange = onToggle3d,
-                    modifier = Modifier.testTag("toggle_basemap_3d"),
-                )
-                if (!state.vulkanAvailable) {
-                    Text(
-                        stringResource(R.string.ui_unavailable_on_this_gpu_path),
-                        style = MaterialTheme.typography.bodySmall,
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(stringResource(R.string.settings_3d_experimental), style = MaterialTheme.typography.bodySmall)
+                    Switch(
+                        checked = state.optIn3d && state.vulkanAvailable,
+                        enabled = state.vulkanAvailable,
+                        onCheckedChange = onToggle3d,
+                        modifier = Modifier.testTag("toggle_basemap_3d"),
                     )
+                    if (!state.vulkanAvailable) {
+                        Text(
+                            stringResource(R.string.ui_unavailable_on_this_gpu_path),
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
                 }
+                Text(
+                    stringResource(R.string.settings_3d_needs_dem),
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.testTag("settings_3d_needs_dem"),
+                )
             }
             if (showMapTheme) {
                 Column(modifier = Modifier.fillMaxWidth().testTag("map_theme_control")) {
