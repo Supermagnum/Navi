@@ -211,6 +211,8 @@ fun DrapeMapterhornHillshadeOverlay(
     }
 
     // Follow the drape camera (poll Backend for smooth pan; fall back to Compose state).
+    // Pitch must match too: CoMaps tilts under FollowRoute / perspective while this
+    // overlay historically forced tilt 0, so hillshade floated over the warped drape.
     LaunchedEffect(styleReady, mapRef) {
         if (!styleReady) return@LaunchedEffect
         val map = mapRef ?: return@LaunchedEffect
@@ -220,16 +222,20 @@ fun DrapeMapterhornHillshadeOverlay(
             val lon = cam?.lon ?: cameraLon
             val level = cam?.level ?: cameraZoom
             val bearing = cam?.bearingDeg ?: cameraBearing
+            val pitch =
+                (cam?.pitchDeg ?: 0.0)
+                    .coerceIn(0.0, MapHudPrefs.MAPLIBRE_MAX_TILT_DEG)
             if (lat != null && lon != null && level != null && level > 0) {
                 val mlZoom = level + DRAPE_TO_MAPLIBRE_ZOOM_OFFSET
                 val cur = map.cameraPosition
-                val target = cur?.target
+                val target = cur.target
                 val needs =
                     target == null ||
                         abs(target.latitude - lat) > 1e-6 ||
                         abs(target.longitude - lon) > 1e-6 ||
                         abs(cur.zoom - mlZoom) > 0.02 ||
-                        abs(angleDiffDeg(cur.bearing.toDouble(), bearing)) > 0.5
+                        abs(angleDiffDeg(cur.bearing.toDouble(), bearing)) > 0.5 ||
+                        abs(cur.tilt - pitch) > 0.5
                 if (needs) {
                     map.cameraPosition =
                         CameraPosition
@@ -237,7 +243,7 @@ fun DrapeMapterhornHillshadeOverlay(
                             .target(LatLng(lat, lon))
                             .zoom(mlZoom)
                             .bearing(bearing)
-                            .tilt(0.0)
+                            .tilt(pitch)
                             .build()
                 }
             }
