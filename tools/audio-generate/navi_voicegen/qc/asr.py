@@ -148,20 +148,52 @@ def transcribe_clip(
 
     try:
         if backend == "nb-whisper":
-            try:
-                result = _transformers_whisper(
-                    audio,
-                    model_id=model,
-                    language="no",
-                    prefer_cuda=prefer_cuda,
-                )
-                result.notes.append("nb-whisper (NbAiLab, Apache-2.0)")
-                return result
-            except Exception as exc:  # noqa: BLE001 — fall back per spec
-                notes.append(f"nb-whisper unavailable ({exc}); falling back")
-                fb = lang_asr.get("fallback_backend") or "faster-whisper"
-                fm = lang_asr.get("fallback_model") or "large-v3"
-                backend, model = str(fb), str(fm)
+            candidates = [model]
+            oom_fb = lang_asr.get("oom_fallback_model") or lang_asr.get("preferred_nb_whisper")
+            if oom_fb and str(oom_fb) not in candidates:
+                # Prefer configured medium, then small on OOM — never beta (CC-BY).
+                if "medium" in model and "small" not in str(oom_fb):
+                    candidates.append("NbAiLab/nb-whisper-small")
+                candidates.append(str(oom_fb))
+            # Deduplicate while preserving order
+            seen: set[str] = set()
+            ordered: list[str] = []
+            for mid in candidates:
+                if mid not in seen:
+                    seen.add(mid)
+                    ordered.append(mid)
+            last_exc: Exception | None = None
+            for mid in ordered:
+                try:
+                    result = _transformers_whisper(
+                        audio,
+                        model_id=mid,
+                        language="no",
+                        prefer_cuda=prefer_cuda,
+                    )
+                    result.notes.append(f"nb-whisper {mid} (NbAiLab, Apache-2.0)")
+                    result.notes.extend(notes)
+                    return result
+                except Exception as exc:  # noqa: BLE001 — try next / fall back
+                    last_exc = exc
+                    notes.append(f"nb-whisper {mid} unavailable ({exc})")
+                    try:
+                        import torch
+
+                        if torch.cuda.is_available():
+                            torch.cuda.empty_cache()
+                    except Exception:
+                        pass
+                    # Drop cached broken pipeline entry
+                    for k in list(_model_cache):
+                        if mid in k:
+                            _model_cache.pop(k, None)
+            notes.append(
+                f"nb-whisper exhausted after {last_exc}; falling back to faster-whisper"
+            )
+            fb = lang_asr.get("fallback_backend") or "faster-whisper"
+            fm = lang_asr.get("fallback_model") or "medium"
+            backend, model = str(fb), str(fm)
 
         if backend in ("faster-whisper", "whisper"):
             try:

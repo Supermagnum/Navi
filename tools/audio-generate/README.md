@@ -364,16 +364,29 @@ Recorded in [`lock/manifest.json`](lock/manifest.json) under `qc`. Summary:
 
 | Tool / model | Version / id | Licence | Notes |
 |---|---|---|---|
-| faster-whisper | 1.2.1 | MIT | Default ASR |
+| faster-whisper | 1.2.1 | MIT | Default English ASR |
 | Whisper medium (CT2) | Systran/faster-whisper-medium | MIT | Fits 8GB; large-v3 often OOMs |
-| NbAiLab/nb-whisper-large | catalogued | Apache-2.0 | Preferred for nb; falls back to medium on OOM (`NB_WHISPER=1` to force) |
+| NbAiLab/nb-whisper-medium | transformers | Apache-2.0 | **Default nb ASR**; falls back to `nb-whisper-small` then fw-medium on OOM |
+| empiriolabsai/canora-norwegian | ONNX int8 | Apache-2.0 | Optional **nb-only** TTS (`--engine canora`); FAIL-retry default in `qc.yaml` |
 | PyAV | 19.0.2 | BSD-3-Clause | Required by faster-whisper; decode bypassed via ffmpeg→ndarray |
 | silero-vad | 6.3 | MIT | Speech regions |
 | jiwer | 4.0.0 | Apache-2.0 | Optional WER helper |
 | TorchAudio Squim | via torchaudio | BSD-style | Wired when available |
 | Helsinki-NLP/opus-mt-mul-en | + sentencepiece 0.2.3 | Apache-2.0 | Machine-check back-translation |
 | NLLB | — | CC-BY-NC-4.0 | **Not used** |
-| WhisperX | — | BSD-4-Clause | **Optional / not installed by default** — VAD+duration fallback |
+| WhisperX | 3.8.6 | BSD-2-Clause (PyPI) | **Skipped** — install broke transformers ASR deps; VAD+duration fallback |
 | MFA (Norwegian) | — | — | **Not installed** (licence/size gate) |
 | DNSMOS / NISQA / Brouhaha | — | — | Skipped unless packages installed; ffmpeg noise floor substitutes |
+
+Chatterbox remains the default TTS for en/nb. Canora is allowlisted to `nb` only
+(`generate_languages: [en, nb]`). Example FAIL-key regen:
+
+```bash
+# Norwegian FAIL clips via Canora (keeps other keys):
+.venv/bin/python -m navi_voicegen --lang nb --engine canora --force --no-qc \
+  --keys destination,eighty,exit,keep_right,right,straight,then,u_turn,roundabout
+
+# Re-QC packs (nb ASR = nb-whisper-medium):
+.venv/bin/python -m navi_voicegen --lang nb --qc --qc-retries 0
+```
 

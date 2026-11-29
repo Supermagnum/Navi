@@ -28,6 +28,15 @@ qc = [
   "sentencepiece>=0.2",
   "transformers>=4.44",
 ]
+canora = [
+  "onnxruntime>=1.17",
+  "soundfile>=0.12",
+  "huggingface_hub>=0.24",
+]
+# Optional word-level aligner (bleed checks). Pulls a heavy torch stack.
+whisperx = [
+  "whisperx>=3.8.0",
+]
 
 [project.scripts]
 navi-voicegen = "navi_voicegen.cli:main"

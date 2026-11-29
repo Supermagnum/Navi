@@ -12,6 +12,62 @@ from navi_voicegen.languages import SPECS
 from navi_voicegen.phrases import load_phrase_file
 
 
+def _fail_retry_engine(lang_code: str, requested: str | None) -> str:
+    """Engine used when regenerating FAIL clips.
+
+    Chatterbox stays the default synthesis path. For nb, qc.yaml may set
+    ``tts.nb.fail_retry_engine: canora`` so FAIL retries use Canora unless the
+    caller passes ``--engine chatterbox`` explicitly.
+    """
+    from navi_voicegen.generate import resolve_tts_engine
+
+    if requested and requested.strip().lower() not in ("", "default", "auto"):
+        return resolve_tts_engine(lang_code, requested)
+    cfg = load_qc_config()
+    tts = cfg.get("tts") or {}
+    lang_tts = (tts.get(lang_code) or {}) if isinstance(tts, dict) else {}
+    fail_engine = None
+    if isinstance(lang_tts, dict):
+        fail_engine = lang_tts.get("fail_retry_engine")
+    if fail_engine:
+        return resolve_tts_engine(lang_code, str(fail_engine))
+    return resolve_tts_engine(lang_code, requested)
+
+
+def _synthesize_retry(
+    *,
+    lang_code: str,
+    engine: str,
+    text: str,
+    gender: str,
+    device: str,
+    seed: int | None,
+    voice_ref_male: Path | None,
+    voice_ref_female: Path | None,
+) -> Path:
+    if engine == "canora":
+        from navi_voicegen.engines.canora_engine import synthesize_wav as canora_synth
+
+        return canora_synth(text=text, gender=gender)
+
+    from navi_voicegen.engines.chatterbox_engine import synthesize_wav
+    from navi_voicegen.voices.resolve import resolve_voice_ref_path
+
+    chatterbox_lang = SPECS[lang_code].chatterbox_id or lang_code
+    ref, _ = resolve_voice_ref_path(
+        lang_code,
+        gender,
+        override=voice_ref_male if gender == "male" else voice_ref_female,
+    )
+    return synthesize_wav(
+        text=text,
+        language_id=chatterbox_lang,
+        device=device,
+        voice_ref=ref,
+        seed=seed,
+    )
+
+
 def qc_with_retries(
     lang_code: str,
     *,
@@ -23,6 +79,7 @@ def qc_with_retries(
     fmt: str,
     voice_ref_male: Path | None,
     voice_ref_female: Path | None,
+    engine: str | None = None,
 ) -> Path:
     assert_generate_allowed(lang_code, action="qc-retries")
     report = run_qc_pack(lang_code, genders=genders, out_root=out_root)
@@ -32,11 +89,11 @@ def qc_with_retries(
     cfg = load_qc_config()
     spec = SPECS[lang_code]
     phrases = {e.concept_key: e.text for e in load_phrase_file(lang_code).entries}
+    retry_engine = _fail_retry_engine(lang_code, engine)
 
-    # Load FAIL clips from gender reports
-    qc_dir = out_root.parent / "qc" / spec.folder if False else None
     from navi_voicegen.paths import repo_root
     from navi_voicegen.qc.report import qc_root
+    from navi_voicegen.postprocess import encode_clip
 
     root = qc_root(repo_root(), spec.folder)
     fails: list[dict[str, Any]] = []
@@ -52,12 +109,6 @@ def qc_with_retries(
     if not fails:
         return report
 
-    from navi_voicegen.engines.chatterbox_engine import synthesize_wav
-    from navi_voicegen.languages import SPECS as _S
-    from navi_voicegen.postprocess import encode_clip
-    from navi_voicegen.voices.resolve import resolve_voice_ref_path
-
-    chatterbox_lang = _S[lang_code].chatterbox_id or lang_code
     for clip in fails:
         key = clip["concept_key"]
         gender = clip["gender"]
@@ -67,17 +118,18 @@ def qc_with_retries(
         best = clip
         for attempt in range(1, retries + 1):
             attempt_seed = (seed or 0) + 1000 * attempt + (17 if gender == "female" else 0)
-            ref, _ = resolve_voice_ref_path(
-                lang_code,
-                gender,
-                override=voice_ref_male if gender == "male" else voice_ref_female,
-            )
-            wav = synthesize_wav(
+            # EN short-word FAILs: bump seed harder on later attempts.
+            if lang_code == "en" and key == "roundabout":
+                attempt_seed += 333 * attempt
+            wav = _synthesize_retry(
+                lang_code=lang_code,
+                engine=retry_engine,
                 text=expected,
-                language_id=chatterbox_lang,
+                gender=gender,
                 device=device,
-                voice_ref=ref,
                 seed=attempt_seed,
+                voice_ref_male=voice_ref_male,
+                voice_ref_female=voice_ref_female,
             )
             encode_clip(wav, dest, fmt)
             wav.unlink(missing_ok=True)
@@ -90,7 +142,16 @@ def qc_with_retries(
                 cfg=cfg,
             )
             row["attempt"] = attempt
-            attempts.append({"attempt": attempt, "status": row["status"], "wer": row["wer"], "reasons": row["reasons"]})
+            row["engine"] = retry_engine
+            attempts.append(
+                {
+                    "attempt": attempt,
+                    "status": row["status"],
+                    "wer": row["wer"],
+                    "reasons": row["reasons"],
+                    "engine": retry_engine,
+                }
+            )
             if row["status"] == "PASS":
                 best = row
                 break
@@ -99,6 +160,7 @@ def qc_with_retries(
             elif best.get("status") == "FAIL" and (row.get("wer") or 1) < (best.get("wer") or 1):
                 best = row
         best["attempts"] = attempts
+        best["engine"] = retry_engine
         # rewrite single clip entry in gender report before final refresh
         path = root / gender / "report.json"
         data = json.loads(path.read_text(encoding="utf-8"))

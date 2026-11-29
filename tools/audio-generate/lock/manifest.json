@@ -9,6 +9,21 @@
       "default_checkpoint": "ChatterboxMultilingualTTS t3_model=v3",
       "role": "default turn-by-turn clip synthesis"
     },
+    "canora-norwegian": {
+      "repo": "empiriolabsai/canora-norwegian",
+      "base_model": "hexgrad/Kokoro-82M",
+      "license": "Apache-2.0",
+      "precision_default": "int8",
+      "onnx": "onnx/model_quantized.onnx",
+      "voices": {"female": "ingrid", "male": "lars"},
+      "deps": {
+        "onnxruntime": "1.32.0",
+        "soundfile": "0.14.0",
+        "huggingface_hub": "via transformers/whisperx stack",
+        "espeak-ng": "system binary (g2p_no.py)"
+      },
+      "role": "optional nb-only FAIL regen / --engine canora; Chatterbox remains default"
+    },
     "style-bert-vits2": {
       "github": "https://github.com/litagin02/Style-Bert-VITS2",
       "install": "manual; not auto-downloaded",
@@ -25,7 +40,7 @@
           "medium": {
             "id": "Systran/faster-whisper-medium",
             "license": "MIT",
-            "role": "default ASR (fits 8GB GPU with headroom; CPU int8 fallback)"
+            "role": "default English ASR (fits 8GB GPU with headroom; CPU int8 fallback)"
           },
           "large-v3": {
             "id": "Systran/faster-whisper-large-v3",
@@ -34,12 +49,18 @@
           }
         },
         "audio_decode": "ffmpeg→wav→float32 ndarray (av.open metadata_errors incompatible on this host)",
-        "pyav": {"pypi_version": "19.0.2", "license": "BSD-3-Clause", "note": "required by faster-whisper; decode bypassed"}
+        "pyav": {"pypi_version": "15.1.0", "license": "BSD-3-Clause", "note": "required by faster-whisper; decode bypassed via ffmpeg→ndarray"}
       },
       "nb-whisper": {
-        "model_id": "NbAiLab/nb-whisper-large",
+        "model_id": "NbAiLab/nb-whisper-medium",
         "license": "Apache-2.0",
-        "role": "Norwegian Bokmål ASR preferred; falls back to faster-whisper medium when unavailable/OOM"
+        "oom_fallback": "NbAiLab/nb-whisper-small",
+        "oom_fallback_license": "Apache-2.0",
+        "transformers_pypi": "5.2.0",
+        "role": "Norwegian Bokmål ASR default; transformers pipeline; falls back to small then faster-whisper medium on OOM/unavailable",
+        "skipped": {
+          "NbAiLab/nb-whisper-*-beta": "CC-BY-4.0 — prefer Apache production line"
+        }
       },
       "openai-whisper-large-v3": {
         "id": "openai/whisper-large-v3",
@@ -49,9 +70,10 @@
     },
     "alignment": {
       "whisperx": {
-        "status": "optional",
-        "license": "BSD-4-Clause",
-        "note": "Used when installed; otherwise VAD+duration fallback"
+        "status": "skipped",
+        "pypi_version": "3.8.6",
+        "license": "BSD-2-Clause (PyPI classifiers; historically listed BSD-4)",
+        "note": "Skipped: pip install whisperx pulled torchvision/torchcodec and left broken namespace packages (av/pyarrow/dill), breaking transformers ASR. VAD+duration fallback remains."
       },
       "silero-vad": {
         "pypi_version": "6.3",

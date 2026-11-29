@@ -18,11 +18,12 @@ asr:
     compute_type_cuda: int8_float16
     compute_type_cpu: int8
   nb:
-    backend: faster-whisper
-    model: medium
-    # NbAiLab/nb-whisper-large is Apache-2.0 but too large for 8GB alongside other
-    # CUDA users; prefer medium + CPU fallback. Set NB_WHISPER=1 to force nb-whisper.
-    preferred_nb_whisper: NbAiLab/nb-whisper-large
+    # NbAiLab Apache-2.0 production line. medium ~1.5GB fp16 — clears fw-medium
+    # false FAILs on Bokmål fragments. small is the OOM fallback.
+    backend: nb-whisper
+    model: NbAiLab/nb-whisper-medium
+    preferred_nb_whisper: NbAiLab/nb-whisper-medium
+    oom_fallback_model: NbAiLab/nb-whisper-small
     fallback_backend: faster-whisper
     fallback_model: medium
     compute_type_cuda: int8_float16
@@ -32,6 +33,24 @@ asr:
     model: medium
     force_language: true
     language_id_check: true
+
+# TTS engine selection (generation still gated by generate_languages above).
+# Chatterbox remains the default; Canora is Apache-2.0 and nb-only (ONNX int8).
+tts:
+  default: chatterbox
+  nb:
+    default: chatterbox
+    # Used by --qc-retries / FAIL regen when --engine canora or fail_retry_engine.
+    fail_retry_engine: canora
+    canora:
+      repo: empiriolabsai/canora-norwegian
+      license: Apache-2.0
+      precision: int8
+      # 1.05 reduces nb-whisper WER on a few maneuver phrases vs 1.0.
+      speed: 1.05
+      voices:
+        female: ingrid
+        male: lars
 
 alignment:
   # Prefer WhisperX word timestamps when available; else VAD + duration only.

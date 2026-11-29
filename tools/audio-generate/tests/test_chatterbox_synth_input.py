@@ -25,6 +25,15 @@ def test_english_aliases_still_apply():
     assert cands[-2] == "Wun now"
 
 
+def test_roundabout_alias_and_extras():
+    assert _synth_input("Roundabout") == "A roundabout"
+    cands = _synth_candidates("Roundabout")
+    assert cands[0] == "A roundabout"
+    assert "Roundabout" in cands
+    assert "Round-about" in cands
+    assert "Round about" in cands
+
+
 def test_multi_word_phrases_unchanged():
     phrase = "Turn left"
     assert _synth_candidates(phrase) == [phrase]

@@ -57,6 +57,20 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--seed", type=int, default=None)
     p.add_argument("--dry-run", action="store_true")
     p.add_argument("--force", action="store_true", help="Regenerate even when input hash matches")
+    p.add_argument(
+        "--engine",
+        default=None,
+        choices=("chatterbox", "canora"),
+        help=(
+            "TTS engine (default: chatterbox). canora = empiriolabsai/canora-norwegian "
+            "(Apache-2.0, nb only; used for FAIL regen when qc.yaml tts.nb.fail_retry_engine=canora)"
+        ),
+    )
+    p.add_argument(
+        "--keys",
+        default=None,
+        help="Comma-separated concept keys to (re)generate; other clips left untouched",
+    )
     p.add_argument("--persona", action="store_true", help="Persona pack (Style-Bert-VITS2; opt-in)")
     p.add_argument("--persona-checkpoint", type=Path, default=None)
     p.add_argument("--checkpoint-license-confirmed", action="store_true")
@@ -267,6 +281,7 @@ def main(argv: list[str] | None = None) -> int:
                             fmt=args.format,
                             voice_ref_male=args.voice_ref_male,
                             voice_ref_female=args.voice_ref_female,
+                            engine=args.engine,
                         )
                     except SystemExit:
                         path = run_qc_pack(code, genders=_genders(args.gender), out_root=args.out)
@@ -358,6 +373,9 @@ def main(argv: list[str] | None = None) -> int:
             return 2
 
     out = args.out or default_out_dir()
+    key_list = None
+    if args.keys:
+        key_list = [k.strip() for k in str(args.keys).split(",") if k.strip()]
     opts = GenerateOptions(
         lang_codes=lang_codes,
         genders=_genders(args.gender),
@@ -377,6 +395,8 @@ def main(argv: list[str] | None = None) -> int:
         checkpoint_license_confirmed=args.checkpoint_license_confirmed,
         run_qc=not args.no_qc,
         qc_retries=args.qc_retries,
+        engine=args.engine,
+        keys=key_list,
     )
     try:
         manifests = generate_packs(opts)

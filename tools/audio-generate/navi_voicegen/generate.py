@@ -31,6 +31,31 @@ DEFAULT_VOICE_REF_DIRS = {
 }
 
 
+def resolve_tts_engine(lang_code: str, requested: str | None = None) -> str:
+    """Return chatterbox|canora; Canora is nb-only and gated by generate_languages."""
+    from navi_voicegen.qc.config import assert_generate_allowed, load_qc_config
+
+    assert_generate_allowed(lang_code, action="generation")
+    cfg = load_qc_config()
+    tts = cfg.get("tts") or {}
+    lang_tts = (tts.get(lang_code) or {}) if isinstance(tts, dict) else {}
+    default = str(
+        (lang_tts.get("default") if isinstance(lang_tts, dict) else None)
+        or tts.get("default")
+        or "chatterbox"
+    )
+    engine = (requested or default or "chatterbox").strip().lower()
+    if engine in ("", "default", "auto"):
+        engine = default
+    if engine == "canora":
+        if lang_code != "nb":
+            raise SystemExit("Canora engine is Norwegian Bokmål (nb) only")
+        return "canora"
+    if engine in ("chatterbox", "chatterbox-tts"):
+        return "chatterbox"
+    raise SystemExit(f"Unknown --engine {engine!r} (allowed: chatterbox, canora)")
+
+
 @dataclass
 class GenerateOptions:
     lang_codes: list[str]
@@ -51,6 +76,8 @@ class GenerateOptions:
     checkpoint_license_confirmed: bool
     run_qc: bool = True
     qc_retries: int = 3
+    engine: str | None = None
+    keys: list[str] | None = None
 
 
 def _voice_ref_for(lang_code: str, gender: str, opts: GenerateOptions) -> tuple[Path | None, dict | None]:
@@ -85,33 +112,40 @@ def generate_packs(opts: GenerateOptions) -> list[Path]:
     from navi_voicegen.qc.config import assert_generate_allowed
 
     device = resolve_device(opts.device)
-    if device == "cpu":
+    engines_needed = {
+        resolve_tts_engine(code, opts.engine) for code in opts.lang_codes
+    }
+    if "chatterbox" in engines_needed and device == "cpu":
         print("warning: running Chatterbox on CPU — expect slow synthesis", flush=True)
 
     manifests: list[Path] = []
-    try:
-        chatterbox_langs = supported_language_ids()
-    except ChatterboxUnavailable as exc:
-        if opts.dry_run:
-            chatterbox_langs = set()
-        else:
-            raise SystemExit(str(exc)) from exc
+    chatterbox_langs: set[str] = set()
+    if "chatterbox" in engines_needed:
+        try:
+            chatterbox_langs = supported_language_ids()
+        except ChatterboxUnavailable as exc:
+            if opts.dry_run:
+                chatterbox_langs = set()
+            else:
+                raise SystemExit(str(exc)) from exc
 
     ext = "opus" if opts.fmt == "opus" else "mp3"
 
     for lang_code in opts.lang_codes:
         assert_generate_allowed(lang_code, action="generation")
+        engine = resolve_tts_engine(lang_code, opts.engine)
         spec = SPECS[lang_code]
-        if spec.chatterbox_id is None:
-            raise SystemExit(
-                f"Chatterbox does not support {lang_code} ({spec.folder}); "
-                "no silent engine substitute (voice-guidance.md §8)."
-            )
-        if not opts.dry_run and spec.chatterbox_id not in chatterbox_langs:
-            raise SystemExit(
-                f"Installed Chatterbox build does not list language_id={spec.chatterbox_id!r} "
-                f"for {lang_code}"
-            )
+        if engine == "chatterbox":
+            if spec.chatterbox_id is None:
+                raise SystemExit(
+                    f"Chatterbox does not support {lang_code} ({spec.folder}); "
+                    "no silent engine substitute (voice-guidance.md §8)."
+                )
+            if not opts.dry_run and spec.chatterbox_id not in chatterbox_langs:
+                raise SystemExit(
+                    f"Installed Chatterbox build does not list language_id={spec.chatterbox_id!r} "
+                    f"for {lang_code}"
+                )
 
         try:
             phrase_file = load_phrase_file(lang_code)
@@ -148,21 +182,35 @@ def generate_packs(opts: GenerateOptions) -> list[Path]:
         lock = json.loads(
             (Path(__file__).resolve().parents[1] / "lock" / "manifest.json").read_text(encoding="utf-8")
         )
-        authoring = {
-            "tool": "navi-voicegen",
-            "engine": "chatterbox-tts",
-            "engine_version": lock["engines"]["chatterbox-tts"]["pypi_version"],
-            "device": device,
-            "seed": opts.seed,
-            "format": opts.fmt,
-        }
+        if engine == "canora":
+            canora_meta = lock.get("engines", {}).get("canora-norwegian") or {}
+            authoring = {
+                "tool": "navi-voicegen",
+                "engine": "canora-norwegian",
+                "engine_repo": canora_meta.get("repo"),
+                "engine_license": canora_meta.get("license", "Apache-2.0"),
+                "engine_precision": canora_meta.get("precision_default", "int8"),
+                "device": "cpu",
+                "seed": opts.seed,
+                "format": opts.fmt,
+            }
+        else:
+            authoring = {
+                "tool": "navi-voicegen",
+                "engine": "chatterbox-tts",
+                "engine_version": lock["engines"]["chatterbox-tts"]["pypi_version"],
+                "device": device,
+                "seed": opts.seed,
+                "format": opts.fmt,
+            }
 
         all_records: list[ClipRecord] = []
         voice_provenance: dict[str, dict] = {}
+        key_filter = set(opts.keys) if opts.keys else None
 
         for gender in opts.genders:
             ref, prov = _voice_ref_for(lang_code, gender, opts)
-            if ref is None and not opts.dry_run:
+            if engine == "chatterbox" and ref is None and not opts.dry_run:
                 try:
                     lcfg = language_voice_config(lang_code)
                     gcfg = lcfg.male if gender == "male" else lcfg.female
@@ -178,7 +226,7 @@ def generate_packs(opts: GenerateOptions) -> list[Path]:
                     f"No voice reference for lang={lang_code!r} gender={gender!r}.{hint} "
                     f"Or provide --voice-ref-{gender} PATH."
                 )
-            if prov:
+            if prov and engine == "chatterbox":
                 voice_provenance[gender] = prov
 
             entry_tuple = [
@@ -187,7 +235,7 @@ def generate_packs(opts: GenerateOptions) -> list[Path]:
             batch_hash = phrase_inputs_hash(
                 lang_code=lang_code,
                 gender=gender,
-                engine_id="chatterbox",
+                engine_id=engine,
                 seed=opts.seed,
                 entries=entry_tuple,
                 suffix=opts.suffix,
@@ -206,7 +254,12 @@ def generate_packs(opts: GenerateOptions) -> list[Path]:
                     persona=opts.persona,
                 )
                 state_key = f"{gender}/{entry.concept_key}"
-                if should_skip(state, state_key, batch_hash, dest, force=opts.force):
+                # --keys limits which clips are (re)synthesised; others stay on disk.
+                in_key_filter = key_filter is None or entry.concept_key in key_filter
+                force_this = opts.force and in_key_filter
+                if not in_key_filter or should_skip(
+                    state, state_key, batch_hash, dest, force=force_this
+                ):
                     if dest.is_file():
                         rel = dest.relative_to(lang_dir).as_posix()
                         all_records.append(
@@ -223,16 +276,21 @@ def generate_packs(opts: GenerateOptions) -> list[Path]:
                     continue
 
                 if opts.dry_run:
-                    print(f"DRY-RUN {dest} <- {text!r}")
+                    print(f"DRY-RUN [{engine}] {dest} <- {text!r}")
                     continue
 
-                wav = synthesize_wav(
-                    text=text,
-                    language_id=spec.chatterbox_id,
-                    device=device,
-                    voice_ref=ref,
-                    seed=opts.seed,
-                )
+                if engine == "canora":
+                    from navi_voicegen.engines.canora_engine import synthesize_wav as canora_synth
+
+                    wav = canora_synth(text=text, gender=gender)
+                else:
+                    wav = synthesize_wav(
+                        text=text,
+                        language_id=spec.chatterbox_id,
+                        device=device,
+                        voice_ref=ref,
+                        seed=opts.seed,
+                    )
                 try:
                     encode_clip(wav, dest, opts.fmt)
                 finally:
@@ -295,6 +353,7 @@ def generate_packs(opts: GenerateOptions) -> list[Path]:
                 fmt=opts.fmt,
                 voice_ref_male=opts.voice_ref_male,
                 voice_ref_female=opts.voice_ref_female,
+                engine=engine,
             )
             print(f"QC report: {report}", flush=True)
     return manifests

@@ -15,7 +15,18 @@ _model_cache: dict[str, Any] = {}
 
 # Upstream Chatterbox 0.1.7 alignment crash on a few one-token fragments.
 # Prefer phonetic/spelling aliases over padding with an extra spoken English word.
-_SYNTH_TEXT_ALIASES: dict[str, str] = {"One": "Wun", "In": "inn", "Then": "Den"}
+_SYNTH_TEXT_ALIASES: dict[str, str] = {
+    "One": "Wun",
+    "In": "inn",
+    "Then": "Den",
+    # "Roundabout" often truncates to "about"; leading article keeps the full word.
+    "Roundabout": "A roundabout",
+}
+
+# Extra ordered prompts tried after the primary alias (EN short-word QC FAILs).
+_SYNTH_TEXT_EXTRA: dict[str, tuple[str, ...]] = {
+    "Roundabout": ("Round-about", "Round about", "Roundabout."),
+}
 
 # Soft, non-lexical fallbacks if the bare token still trips alignment.
 _SHORT_TOKEN_FALLBACKS: tuple[str, ...] = (".", "…", ",")
@@ -32,6 +43,8 @@ def _synth_candidates(text: str) -> list[str]:
     candidates = [primary]
     if primary != text:
         candidates.append(text)
+    for extra in _SYNTH_TEXT_EXTRA.get(text, ()):
+        candidates.append(extra)
 
     short = " " not in primary and len(primary) <= 6
     if short:
