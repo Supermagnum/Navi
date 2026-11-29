@@ -70,6 +70,64 @@ object MapterhornTerrain {
         return dem.takeIf { it.isFile && it.length() > 1000L }
     }
 
+    /** True when [path] / [regionKey] names a Mapterhorn DEM archive. */
+    fun isDemArchive(
+        path: String,
+        regionKey: String = "",
+    ): Boolean {
+        val key = regionKey.lowercase()
+        if (key.endsWith("_dem")) return true
+        val name = File(path).name.lowercase()
+        return name.endsWith(DEM_FILE_SUFFIX) || name.contains("_dem.pmtiles")
+    }
+
+    /** Largest usable DEM PMTiles under [pmtilesDir] (filesystem only; no FFI). */
+    fun findOfflineDemInDir(pmtilesDir: File): File? =
+        pmtilesDir
+            .listFiles()
+            .orEmpty()
+            .filter {
+                it.isFile &&
+                    it.name.lowercase().endsWith(DEM_FILE_SUFFIX) &&
+                    it.length() > 1000L
+            }.maxByOrNull { it.length() }
+
+    /**
+     * Offline Mapterhorn DEM for the drape hillshade overlay (and similar).
+     * Prefers a completed DEM job covering [lat]/[lon] when given, else any
+     * completed DEM job, else a scan of `dataDir/pmtiles/` for DEM archives.
+     * Does **not** require a sibling vector Protomaps archive (MWM-only installs).
+     */
+    fun findOfflineDem(
+        dataDir: File,
+        lat: Double? = null,
+        lon: Double? = null,
+    ): File? {
+        if (lat != null && lon != null) {
+            val covering =
+                runCatching {
+                    uniffi.navi.pmtilesListCovering(dataDir.absolutePath, lat, lon)
+                }.getOrDefault(emptyList())
+            covering
+                .firstOrNull { isDemArchive(it.localPath, it.regionKey) }
+                ?.let { File(it.localPath).takeIf { f -> f.isFile && f.length() > 1000L } }
+                ?.let { return it }
+        }
+        val jobs =
+            runCatching {
+                uniffi.navi.pmtilesListJobs(dataDir.absolutePath)
+            }.getOrDefault(emptyList())
+        jobs
+            .asSequence()
+            .filter {
+                it.status.equals("completed", ignoreCase = true) &&
+                    isDemArchive(it.localPath, it.regionKey)
+            }.mapNotNull { File(it.localPath).takeIf { f -> f.isFile && f.length() > 1000L } }
+            .maxByOrNull { it.length() }
+            ?.let { return it }
+        return findOfflineDemInDir(File(dataDir, "pmtiles"))
+    }
+
     fun demPmtilesUri(demFile: File): String = "pmtiles://file://${demFile.absolutePath}"
 
     /**

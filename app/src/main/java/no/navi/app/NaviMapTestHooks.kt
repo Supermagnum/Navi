@@ -437,6 +437,14 @@ object NaviMapTestHooks {
     @Volatile
     var lastTerrainAttached: Boolean = false
 
+    /** True when the drape-path Mapterhorn hillshade overlay attached successfully. */
+    @Volatile
+    var lastDrapeHillshadeAttached: Boolean = false
+
+    /** Absolute path of the DEM used by the drape hillshade overlay, if any. */
+    @Volatile
+    var lastDrapeHillshadeDemPath: String? = null
+
     /** True when Mapterhorn DEM contour attach succeeded for the current style. */
     @Volatile
     var lastContoursAttached: Boolean = false

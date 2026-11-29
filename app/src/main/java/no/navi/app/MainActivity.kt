@@ -538,6 +538,18 @@ class MainActivity : ComponentActivity() {
         if (intent.getBooleanExtra("navi_datex_refresh", false)) {
             NaviMapTestHooks.requestDatexRefresh = true
         }
+        // Tablet / harness (debug + releasetest): force opt-in 3D and contours.
+        // On the drape path, 3D also mounts the Mapterhorn hillshade overlay.
+        if (intent.hasExtra("navi_opt_in_3d") && NaviMapTestHooks.replayHooksEnabled()) {
+            val on = intent.getBooleanExtra("navi_opt_in_3d", false)
+            NaviMapTestHooks.requestOptIn3d = on
+            android.util.Log.i("NaviCamera", "requestOptIn3d=$on")
+        }
+        if (intent.hasExtra("navi_contours_enabled") && NaviMapTestHooks.replayHooksEnabled()) {
+            val on = intent.getBooleanExtra("navi_contours_enabled", false)
+            NaviMapTestHooks.requestContoursEnabled = on
+            android.util.Log.i("NaviCamera", "requestContoursEnabled=$on")
+        }
         intent.getStringExtra("navi_overlay_polyline_file")?.trim()?.takeIf { it.isNotEmpty() }?.let { path ->
             val poly =
                 java.io
@@ -7783,6 +7795,23 @@ private fun NaviMapScreen(configurationRevision: Int = 0) {
                     }
                 },
                 onOpenMapDownloads = { showTools = true },
+            )
+            // Mapterhorn DEM hillshade over the flat CoMaps ground when 3D is on.
+            // True terrain mesh is unavailable (drape has none; MapLibre Native #252).
+            DrapeMapterhornHillshadeOverlay(
+                dataDir = dataDir,
+                enabled = driveHud.optIn3d,
+                cameraLat = mapState.cameraLat ?: mapState.gpsLat.takeIf { it != 0.0 },
+                cameraLon = mapState.cameraLon ?: mapState.gpsLon.takeIf { mapState.gpsLat != 0.0 },
+                cameraZoom = mapState.cameraZoom,
+                cameraBearing = mapState.cameraBearing,
+                onMissingDem = {
+                    status =
+                        localizeBasemapStyleNote(
+                            context,
+                            "3D hillshade needs the terrain download; showing offline map in 2D",
+                        )
+                },
             )
         } else {
             CorridorMapView(
