@@ -107,6 +107,25 @@ class BasemapStyleResolverDemFilterTest {
     }
 
     @Test
+    fun findOfflineDemInDir_picks_largest_dem_without_vector() {
+        val dir = tmp.newFolder("dem-scan")
+        File(dir, "europe_norway_ostlandet.pmtiles").writeBytes(ByteArray(2000))
+        File(dir, "tiny_dem.pmtiles").writeBytes(ByteArray(1500))
+        val big = File(dir, "europe_norway_ostlandet_dem.pmtiles").also { it.writeBytes(ByteArray(4000)) }
+        assertEquals(big.absolutePath, MapterhornTerrain.findOfflineDemInDir(dir)?.absolutePath)
+        assertTrue(MapterhornTerrain.isDemArchive(big.absolutePath, "europe_norway_ostlandet_dem"))
+        assertFalse(MapterhornTerrain.isDemArchive(File(dir, "europe_norway_ostlandet.pmtiles").absolutePath))
+    }
+
+    @Test
+    fun findOfflineDemInDir_null_when_empty_or_undersized() {
+        val dir = tmp.newFolder("dem-empty")
+        assertNull(MapterhornTerrain.findOfflineDemInDir(dir))
+        File(dir, "europe_norway_ostlandet_dem.pmtiles").writeBytes(ByteArray(500))
+        assertNull(MapterhornTerrain.findOfflineDemInDir(dir))
+    }
+
+    @Test
     fun localDemBesideBasemap_null_when_stem_mismatched_or_too_small() {
         val dir = tmp.newFolder("beside-miss")
         val vector = File(dir, "europe_norway_ostlandet.pmtiles").also { it.writeBytes(ByteArray(2000)) }
