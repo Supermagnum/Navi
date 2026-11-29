@@ -1,0 +1,1 @@
+CoMaps 3D landscape shows Mapterhorn DEM hillshade when 3D is on. The 3D toggle needs DEM data downloaded first; helper text under the setting explains that.
