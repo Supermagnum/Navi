@@ -535,6 +535,11 @@ class MainActivity : ComponentActivity() {
         } else if (intent.action == Intent.ACTION_MAIN) {
             NaviMapTestHooks.disableGpsFollow = false
         }
+        if (intent.hasExtra("navi_contours_enabled")) {
+            val on = intent.getBooleanExtra("navi_contours_enabled", false)
+            NaviMapTestHooks.requestContoursEnabled = on
+            android.util.Log.i("NaviCamera", "requestContoursEnabled=$on")
+        }
         if (intent.getBooleanExtra("navi_datex_refresh", false)) {
             NaviMapTestHooks.requestDatexRefresh = true
         }

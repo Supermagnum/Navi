@@ -42,6 +42,14 @@ done < "${ROOT}/patches/comaps/series"
 install -m 0644 "${ROOT}/patches/comaps/navi_tunnel_access.hpp" \
   "${SRC}/libs/routing/navi_tunnel_access.hpp"
 
+# Overview isolines (0015): install regenerated default style bins (gitignored in CoMaps).
+if [[ -d "${ROOT}/patches/comaps/drules-overview" ]]; then
+  install -m 0644 \
+    "${ROOT}/patches/comaps/drules-overview/drules_proto_default_light.bin" \
+    "${ROOT}/patches/comaps/drules-overview/drules_proto_default_dark.bin" \
+    "${SRC}/data/"
+fi
+
 # The C ABI shim has one source of truth: native/comaps_shim. Patch 0002 only creates the file in the
 # CoMaps tree (an older copy); the repository version (Phase 5 search additions plus the drape changes that
 # patch 0004 also carries) is installed over it so a build from the pinned commit is the same as the one
