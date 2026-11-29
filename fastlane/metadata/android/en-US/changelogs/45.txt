@@ -1,0 +1,1 @@
+3D hillshade now follows map tilt so relief no longer floats when the map is pitched. Touches on the hillshade overlay pass through so you can pan and scroll the map with 3D on.
