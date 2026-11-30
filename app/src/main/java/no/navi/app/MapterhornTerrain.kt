@@ -4,7 +4,9 @@ import android.util.Log
 import org.json.JSONArray
 import org.json.JSONObject
 import org.maplibre.android.maps.Style
+import org.maplibre.android.style.expressions.Expression
 import org.maplibre.android.style.layers.HillshadeLayer
+import org.maplibre.android.style.layers.Property
 import org.maplibre.android.style.layers.PropertyFactory
 import org.maplibre.android.style.layers.SymbolLayer
 import org.maplibre.android.style.sources.RasterDemSource
@@ -19,8 +21,15 @@ import java.io.File
  * (`{region_key}_dem.pmtiles`), produced via range-fetch from
  * `https://download.mapterhorn.com/planet.pmtiles` (z≤12).
  *
- * MapLibre Native does **not** support style `terrain` / `sky` mesh
- * ([#252](https://github.com/maplibre/maplibre-native/issues/252)); hillshade only.
+ * MapLibre Native does **not** ship a usable style `terrain` / `sky` mesh on
+ * our SDK path ([#252](https://github.com/maplibre/maplibre-native/issues/252));
+ * hillshade is a flat DEM-derived layer over the translucent MapLibre overlay,
+ * not a true drape onto CoMaps geometry. Client mitigations below keep it
+ * reading as **ground relief** instead of soft floating “clouds”:
+ * - **combined** method (slope-weighted — ridges keep shade, gentle floors stay clear)
+ * - shadow-only paint (`rgba` alpha; highlight alpha 0 — Native wants
+ *   `array<color>` for shadow/highlight, not a bare color expression)
+ * - exaggeration fades hard past DEM native maxzoom; layer maxzoom cuts mush
  */
 object MapterhornTerrain {
     const val TILEJSON_URL = "https://tiles.mapterhorn.com/tilejson.json"
@@ -31,6 +40,16 @@ object MapterhornTerrain {
     const val HILLS_LAYER_ID = "navi-hills"
     const val DEM_FILE_SUFFIX = "_dem.pmtiles"
 
+    /** Mapterhorn offline extracts / CDN tiles are authored to this zoom. */
+    const val DEM_NATIVE_MAX_ZOOM = 12
+
+    /**
+     * Hide hillshade past this MapLibre zoom. CoMaps level L maps to roughly
+     * L+0.585; keep a faint slope-weighted residue through canyon browse
+     * (~z13–14) then cut before street-zoom mush.
+     */
+    const val HILLSHADE_LAYER_MAX_ZOOM = 14.75f
+
     const val ATTRIBUTION =
         "<a href=\"https://mapterhorn.com/attribution\">© Mapterhorn</a>"
 
@@ -38,19 +57,86 @@ object MapterhornTerrain {
 
     private const val TAG = "MapterhornTerrain"
 
-    private const val HILLSHADE_EXAGGERATION = 0.5f
-    private const val HILLSHADE_SHADOW_COLOR = "#473B24"
-    private const val HILLSHADE_HIGHLIGHT_COLOR = "#FFFFFF"
-    private const val HILLSHADE_ILLUMINATION_DEG = 335f
+    /**
+     * Peak exaggeration at/under [DEM_NATIVE_MAX_ZOOM]. Tests may override with a
+     * constant via [NaviMapTestHooks.hillshadeExaggerationOverride] (disables the
+     * zoom fade for determinism).
+     */
+    private const val HILLSHADE_EXAGGERATION_PEAK = 0.48f
 
-    private fun hillshadeExaggeration(): Float = NaviMapTestHooks.hillshadeExaggerationOverride ?: HILLSHADE_EXAGGERATION
+    /** Subtle ground shade — high alpha made valley floors look like fog banks. */
+    private const val HILLSHADE_SHADOW_COLOR = "rgba(28, 24, 18, 0.34)"
+
+    /**
+     * Transparent highlights. Must be passed as `arrayOf(color)` — a bare color
+     * Expression is rejected (`Expected array<color>`) and Native then falls
+     * back to opaque white, which reintroduces the cloud wash.
+     */
+    private const val HILLSHADE_HIGHLIGHT_COLOR = "rgba(255, 255, 255, 0)"
+
+    /** Ridge/cliff accent; kept light so CoMaps fills stay dominant. */
+    private const val HILLSHADE_ACCENT_COLOR = "rgba(18, 14, 10, 0.22)"
+
+    private const val HILLSHADE_ILLUMINATION_DEG = 315f
+    private const val HILLSHADE_ILLUMINATION_ALT_DEG = 45f
+
+    private fun hillshadeExaggerationPeak(): Float = NaviMapTestHooks.hillshadeExaggerationOverride ?: HILLSHADE_EXAGGERATION_PEAK
+
+    /**
+     * Fade exaggeration past native DEM zoom so upscaled z12 tiles do not paint
+     * soft floating blobs at street/valley zooms (z14+).
+     */
+    private fun hillshadeExaggerationExpression(): Expression {
+        val peak = hillshadeExaggerationPeak()
+        // MapLibre zoom ≈ CoMaps level + 0.585. Peak near DEM native; fade hard
+        // through overzoom so valley mush never dominates street browse.
+        return Expression.interpolate(
+            Expression.linear(),
+            Expression.zoom(),
+            Expression.stop(9f, peak * 0.85f),
+            Expression.stop(11f, peak),
+            Expression.stop(DEM_NATIVE_MAX_ZOOM.toFloat(), peak * 0.9f),
+            Expression.stop(13f, peak * 0.35f),
+            Expression.stop(14f, peak * 0.1f),
+            Expression.stop(HILLSHADE_LAYER_MAX_ZOOM, 0f),
+        )
+    }
+
+    private fun hillshadeExaggerationJson(): Any {
+        val peak = hillshadeExaggerationPeak().toDouble()
+        // Constant override (tests): no zoom fade.
+        if (NaviMapTestHooks.hillshadeExaggerationOverride != null) {
+            return peak
+        }
+        return JSONArray()
+            .put("interpolate")
+            .put(JSONArray().put("linear"))
+            .put(JSONArray().put("zoom"))
+            .put(9)
+            .put(peak * 0.85)
+            .put(11)
+            .put(peak)
+            .put(DEM_NATIVE_MAX_ZOOM)
+            .put(peak * 0.9)
+            .put(13)
+            .put(peak * 0.35)
+            .put(14)
+            .put(peak * 0.1)
+            .put(HILLSHADE_LAYER_MAX_ZOOM.toDouble())
+            .put(0.0)
+    }
 
     private fun hillshadePaintJson(): JSONObject =
         JSONObject()
-            .put("hillshade-exaggeration", hillshadeExaggeration().toDouble())
+            .put("hillshade-exaggeration", hillshadeExaggerationJson())
             .put("hillshade-shadow-color", HILLSHADE_SHADOW_COLOR)
             .put("hillshade-highlight-color", HILLSHADE_HIGHLIGHT_COLOR)
+            .put("hillshade-accent-color", HILLSHADE_ACCENT_COLOR)
             .put("hillshade-illumination-direction", HILLSHADE_ILLUMINATION_DEG.toDouble())
+            .put("hillshade-illumination-altitude", HILLSHADE_ILLUMINATION_ALT_DEG.toDouble())
+            .put("hillshade-illumination-anchor", "map")
+            // Combined: intensity scales with slope — steeper relief, clearer floors.
+            .put("hillshade-method", "combined")
 
     /**
      * Local DEM beside a completed **vector** basemap PMTiles path, if present.
@@ -171,14 +257,31 @@ object MapterhornTerrain {
                     addHttpDemSource(style, HILLSHADE_SOURCE_ID, demSourceUri)
                 }
             }
+            val exaggerationProp =
+                if (NaviMapTestHooks.hillshadeExaggerationOverride != null) {
+                    PropertyFactory.hillshadeExaggeration(hillshadeExaggerationPeak())
+                } else {
+                    PropertyFactory.hillshadeExaggeration(hillshadeExaggerationExpression())
+                }
             val hills =
                 HillshadeLayer(HILLS_LAYER_ID, HILLSHADE_SOURCE_ID)
                     .withProperties(
-                        PropertyFactory.hillshadeExaggeration(hillshadeExaggeration()),
+                        exaggerationProp,
+                        // arrayOf(...) — Native 13.7 hillshade colors are array<color>.
                         PropertyFactory.hillshadeShadowColor(arrayOf(HILLSHADE_SHADOW_COLOR)),
                         PropertyFactory.hillshadeHighlightColor(arrayOf(HILLSHADE_HIGHLIGHT_COLOR)),
+                        PropertyFactory.hillshadeAccentColor(HILLSHADE_ACCENT_COLOR),
                         PropertyFactory.hillshadeIlluminationDirection(arrayOf(HILLSHADE_ILLUMINATION_DEG)),
+                        PropertyFactory.hillshadeIlluminationAltitude(arrayOf(HILLSHADE_ILLUMINATION_ALT_DEG)),
+                        PropertyFactory.hillshadeIlluminationAnchor(
+                            Property.HILLSHADE_ILLUMINATION_ANCHOR_MAP,
+                        ),
+                        // Combined: intensity scales with slope — ridges/cliffs keep
+                        // shade; gentle valley floors stay clear of fog banks.
+                        PropertyFactory.hillshadeMethod(Property.HILLSHADE_METHOD_COMBINED),
                     )
+            // Cut before DEM overzoom mush reads as floating clouds (MapLibre zoom).
+            hills.setMaxZoom(HILLSHADE_LAYER_MAX_ZOOM)
             // Insert under the first hydro fill/line so hillshade does not
             // darken water fill when 3D is on (keeps DEM shading under water).
             // Fall back to under labels if the style has no water layers yet.
@@ -204,6 +307,9 @@ object MapterhornTerrain {
             val tileSet = TileSet("3.0.0", "https://tiles.mapterhorn.com/{z}/{x}/{y}.webp")
             tileSet.encoding = "terrarium"
             tileSet.attribution = ATTRIBUTION
+            // Pin to authored DEM zoom so MapLibre overzooms z12 instead of
+            // requesting missing z13+ tiles.
+            tileSet.maxZoom = DEM_NATIVE_MAX_ZOOM.toFloat()
             style.addSource(RasterDemSource(id, tileSet, 512))
         } catch (e: Exception) {
             Log.w(TAG, "TileSet online dem attach failed, retrying TileJSON url", e)
@@ -220,6 +326,7 @@ object MapterhornTerrain {
             val tileSet = TileSet("3.0.0", pmtilesUri)
             tileSet.encoding = "terrarium"
             tileSet.attribution = ATTRIBUTION
+            tileSet.maxZoom = DEM_NATIVE_MAX_ZOOM.toFloat()
             style.addSource(RasterDemSource(id, tileSet, 512))
         } catch (e: Exception) {
             Log.w(TAG, "TileSet dem attach failed, retrying url form", e)
@@ -270,7 +377,7 @@ object MapterhornTerrain {
         val tileSet = TileSet("3.0.0", tileTemplate)
         tileSet.encoding = "terrarium"
         tileSet.attribution = ATTRIBUTION
-        tileSet.maxZoom = 12f
+        tileSet.maxZoom = DEM_NATIVE_MAX_ZOOM.toFloat()
         style.addSource(RasterDemSource(id, tileSet, 512))
     }
 
@@ -341,6 +448,7 @@ object MapterhornTerrain {
                     .put("id", HILLS_LAYER_ID)
                     .put("type", "hillshade")
                     .put("source", HILLSHADE_SOURCE_ID)
+                    .put("maxzoom", HILLSHADE_LAYER_MAX_ZOOM.toDouble())
                     .put("paint", hillshadePaintJson())
             val insertAt =
                 firstHydroLayerIndex(layers).takeIf { it >= 0 }
