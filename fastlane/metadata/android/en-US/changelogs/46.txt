@@ -1,0 +1,1 @@
+Hillshade stays registered with the map while you pan, and matches map scale so relief no longer floats over the ground. Soft DEM shading without a terrain mesh is unchanged.
