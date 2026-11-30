@@ -445,6 +445,36 @@ object NaviMapTestHooks {
     @Volatile
     var lastDrapeHillshadeDemPath: String? = null
 
+    /**
+     * Last |drape−MapLibre| latitude delta applied by hillshade camera sync
+     * (degrees). Large values mid-pan indicate lag; every-frame sync keeps this
+     * near one frame of motion.
+     */
+    @Volatile
+    var lastHillshadeSyncLatDelta: Double = 0.0
+
+    @Volatile
+    var lastHillshadeSyncLonDelta: Double = 0.0
+
+    /** Peak |lat|+|lon| sync delta since last clear (pan-desync harness). */
+    @Volatile
+    var peakHillshadeSyncDelta: Double = 0.0
+
+    /** Last MapLibre zoom applied by hillshade sync (after span correction). */
+    @Volatile
+    var lastHillshadeSyncZoom: Double = 0.0
+
+    /**
+     * MapLibre pixel-span of the drape's L/R mid-edge lat/lons, divided by the
+     * MapLibre view width. 1.0 = perfect scale; >1 means MapLibre was zoomed in.
+     */
+    @Volatile
+    var lastHillshadeEdgeScale: Double = 1.0
+
+    /** log2 correction applied to seed zoom from [lastHillshadeEdgeScale]. */
+    @Volatile
+    var lastHillshadeEdgeZoomDelta: Double = 0.0
+
     /** True when Mapterhorn DEM contour attach succeeded for the current style. */
     @Volatile
     var lastContoursAttached: Boolean = false
