@@ -1,0 +1,20 @@
+From: Navi
+Subject: [PATCH] navi: skip CategoriesCache load when MWM has no sdx
+
+NaviOverview-* (and any incomplete World-type MWM) lack a search index.
+CategoriesCache::Load constructed Retrieval unconditionally, which throws
+Reader::OpenException and aborts the process.
+
+---
+--- a/libs/search/categories_cache.cpp
++++ b/libs/search/categories_cache.cpp
+@@ -29,6 +29,9 @@
+ 
+ CBV CategoriesCache::Load(MwmContext const & context) const
+ {
++  if (!context.m_value.HasSearchIndex())
++    return CBV();
++
+   auto const & c = classif();
+ 
+   // Any DFA will do, since we only use requests's m_categories,

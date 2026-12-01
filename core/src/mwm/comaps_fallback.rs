@@ -359,6 +359,7 @@ pub fn synthesize_catalog_from_countries(
         world_leaf_count: Some(countries.leaves.len() as u64),
         elevation_policy_version: None,
         non_routable_leaves: vec!["World".into(), "WorldCoasts".into()],
+        overviews: vec![],
     }
 }
 

@@ -1,0 +1,307 @@
+From: Navi
+Subject: [PATCH] navi: multi-world draw + NaviOverview isolines/landcover z7-9
+
+Draw every MwmInfo::WORLD in ForEachInIntervals; pin FindWorld/LocalityFinder
+to official World.mwm; exempt NaviOverview-* from isoline toggle/NoData;
+show overview landcover and coarse isolines at z7-z9.
+
+---
+--- a/libs/indexer/data_source.cpp
++++ b/libs/indexer/data_source.cpp
+@@ -217,7 +217,10 @@
+ 
+   covering::CoveringGetter cov(rect, mode);
+ 
+-  MwmId worldID[2];
++  // Navi: draw every World-type MWM in range (official World + NaviOverview-*).
++  // Keep a single COASTS slot (last wins), matching stock CoMaps.
++  MwmId coastsID;
++  std::vector<MwmId> worldIDs;
+ 
+   for (auto const & info : mwms)
+   {
+@@ -227,17 +230,17 @@
+       switch (info->GetType())
+       {
+       case MwmInfo::COUNTRY: fn(GetMwmHandleById(mwmId), cov, scale); break;
+-      case MwmInfo::COASTS: worldID[0] = mwmId; break;
+-      case MwmInfo::WORLD: worldID[1] = mwmId; break;
++      case MwmInfo::COASTS: coastsID = mwmId; break;
++      case MwmInfo::WORLD: worldIDs.push_back(mwmId); break;
+       }
+     }
+   }
+ 
+-  if (worldID[0].IsAlive())
+-    fn(GetMwmHandleById(worldID[0]), cov, scale);
++  if (coastsID.IsAlive())
++    fn(GetMwmHandleById(coastsID), cov, scale);
+ 
+-  if (worldID[1].IsAlive())
+-    fn(GetMwmHandleById(worldID[1]), cov, scale);
++  for (auto const & worldId : worldIDs)
++    fn(GetMwmHandleById(worldId), cov, scale);
+ }
+ 
+ void DataSource::ForEachFeatureIDInRect(FeatureIdCallback const & f, m2::RectD const & rect, int scale,
+--- a/libs/indexer/utils.cpp
++++ b/libs/indexer/utils.cpp
+@@ -1,6 +1,8 @@
+ #include "indexer/utils.hpp"
+ 
+ #include "indexer/data_source.hpp"
++
++#include "defines.hpp"
+ 
+ namespace indexer
+ {
+@@ -8,14 +10,18 @@
+ 
+ MwmSet::MwmHandle FindWorld(DataSource const & dataSource, vector<shared_ptr<MwmInfo>> const & infos)
+ {
++  // Navi: only the canonical World.mwm. NaviOverview-* files are also typed
++  // WORLD (scale 0..GetUpperWorldScale) but have no search index and must not
++  // feed search/routing - never fall back to them.
+   MwmSet::MwmHandle handle;
+   for (auto const & info : infos)
+   {
+-    if (info->GetType() == MwmInfo::WORLD)
+-    {
+-      handle = dataSource.GetMwmHandleById(MwmSet::MwmId(info));
+-      break;
+-    }
++    if (info->GetType() != MwmInfo::WORLD)
++      continue;
++    if (info->GetCountryName() != WORLD_FILE_NAME)
++      continue;
++    handle = dataSource.GetMwmHandleById(MwmSet::MwmId(info));
++    break;
+   }
+   return handle;
+ }
+--- a/libs/search/locality_finder.cpp
++++ b/libs/search/locality_finder.cpp
+@@ -310,7 +310,11 @@
+ 
+     switch (info->GetType())
+     {
+-    case MwmInfo::WORLD: m_worldId = id; break;
++    // Navi: only the official World.mwm feeds locality geometry (not NaviOverview-*).
++    case MwmInfo::WORLD:
++      if (info->GetCountryName() == WORLD_FILE_NAME)
++        m_worldId = id;
++      break;
+     /// @todo Use fair MWM rect from CountryInfoGetter here and everywhere in search?
+     /// @see MwmInfo.m_bordersRect for details.
+     case MwmInfo::COUNTRY: m_maps.Add(id, info->m_bordersRect); break;
+--- a/libs/drape_frontend/rule_drawer.cpp
++++ b/libs/drape_frontend/rule_drawer.cpp
+@@ -421,7 +421,12 @@
+     return;
+ 
+   feature::TypesHolder const types(f);
+-  if ((!m_context->IsolinesEnabled() && ftypes::IsIsolineChecker::Instance()(types)) ||
++  // Navi: overview isolines in NaviOverview-* are part of the base map and ignore
++  // the contour-lines toggle (leaf isolines still respect IsolinesEnabled).
++  bool const isIsoline = ftypes::IsIsolineChecker::Instance()(types);
++  bool const overviewIsoline =
++      isIsoline && f.GetID().IsValid() && f.GetID().GetMwmName().starts_with("NaviOverview-");
++  if ((!m_context->IsolinesEnabled() && isIsoline && !overviewIsoline) ||
+       (!m_context->Is3dBuildingsEnabled() && ftypes::IsBuildingPartChecker::Instance()(types) &&
+        !ftypes::IsBuildingChecker::Instance()(types)))
+     return;
+--- a/libs/map/isolines_manager.cpp
++++ b/libs/map/isolines_manager.cpp
+@@ -105,6 +105,9 @@
+   {
+     if (!mwmId.IsAlive())
+       continue;
++    // Navi: overview MWMs have no isolines_info; ignore so NoData does not flip UI.
++    if (mwmId.GetInfo()->GetCountryName().starts_with("NaviOverview-"))
++      continue;
+     auto it = m_mwmCache.find(mwmId);
+     if (it == m_mwmCache.end())
+       LoadIsolinesInfo(mwmId);
+@@ -121,8 +124,11 @@
+   {
+     if (!mwmId.IsAlive())
+       continue;
++    if (mwmId.GetInfo()->GetCountryName().starts_with("NaviOverview-"))
++      continue;
+     auto const it = m_mwmCache.find(mwmId);
+-    CHECK(it != m_mwmCache.end(), ());
++    if (it == m_mwmCache.end())
++      continue;
+     switch (it->second.m_availability)
+     {
+     case Availability::Available: available = true; break;
+--- a/data/styles/default/include/Basemap.mapcss
++++ b/data/styles/default/include/Basemap.mapcss
+@@ -121,18 +121,21 @@
+ {width: 1.2;}
+ 
+ 
+-/* 4.VEGETATION */
++/* 4.VEGETATION
++ * Navi: landcover fills from z7 for NaviOverview-* World-type MWMs (geometry only
++ * at scales 7/9). Stock leaf forests remain z10+ for country MWMs; same selectors.
++ */
+ 
+-area|z10-[landuse=forest],
++area|z7-[landuse=forest],
+ area|z10-[leisure=park],
+ area|z12-[leisure=garden],
+ area|z11-[landuse=grass],
+ area|z11-[natural=grassland],
+ area|z12-[leisure=golf_course],
+ area|z15-[leisure=dog_park],
+-area|z11-[natural=heath],
++area|z7-[natural=heath],
+ area|z12-[landuse=allotments],
+-area|z11-[natural=bare_rock],
++area|z7-[natural=bare_rock],
+ area|z12-[natural=shingle],
+ area|z11-[natural=scree],
+ area|z12-[landuse=orchard],
+@@ -141,7 +144,7 @@
+ area|z11-[landuse=meadow],
+ area|z12-[landuse=recreation_ground],
+ area|z12-[landuse=village_green],
+-area|z11-[natural=scrub],
++area|z7-[natural=scrub],
+ area|z16-[landuse=flowerbed],
+ {fill-opacity: 1;}
+ 
+@@ -156,6 +159,8 @@
+ area|z14-[leisure=park],
+ {fill-color: @park;}
+ 
++area|z10[natural=heath],
++{fill-color: @heath_11;}
+ area|z11[natural=heath],
+ {fill-color: @heath_11;}
+ area|z12[natural=heath],
+@@ -225,6 +230,8 @@
+ area|z14-[leisure=garden][garden:type=residential],
+ {fill-color: @residential_garden;}
+ 
++area|z10[natural=scrub],
++{fill-color: @scrubs_11;}
+ area|z11[natural=scrub],
+ {fill-color: @scrubs_11;}
+ area|z12[natural=scrub],
+@@ -234,6 +241,14 @@
+ area|z14-[natural=scrub],
+ {fill-color: @scrubs;}
+ 
++/* Navi overview landcover (z7-9): softer fills so z10 leaf handoff is gentle */
++area|z7-9[landuse=forest],
++{fill-color: @woods_10; fill-opacity: 0.85;}
++area|z7-9[natural=scrub],
++{fill-color: @scrubs_11; fill-opacity: 0.8;}
++area|z7-9[natural=heath],
++{fill-color: @heath_11; fill-opacity: 0.8;}
++
+ area|z10[landuse=forest],
+ {fill-color: @woods_10;}
+ area|z11[landuse=forest],
+@@ -318,7 +333,7 @@
+ area|z15-[natural=water][tunnel],
+ {fill-opacity: 0.2;}
+ 
+-area|z11-[natural=wetland],
++area|z7-[natural=wetland],
+ area|z13-[leisure=swimming_pool],
+ area|z16-[amenity=fountain],
+ {fill-opacity: 1;}
+@@ -843,16 +858,16 @@
+ 
+ 
+ /* 9. ISOLINES
+- * Overview (z10): large steps only (500/1000 m classes) — country MWMs first appear here.
+- * z11+ unchanged ladder (100 → 50 → 10). No labels at z10 (see Basemap_label).
++ * Navi overview (z7-9, NaviOverview-*): step_1000 from z7, step_100 from z9.
++ * z10 leaf ladder (500/1000) + Kartverket browns. z11+ unchanged. No labels below z11.
+  */
+ 
+-line|z10-[isoline=step_1000],
++line|z7-[isoline=step_1000],
+ {color: @isoline1000;}
+ line|z10-[isoline=step_500],
+ {color: @isoline500;}
+ 
+-line|z12-[isoline=step_100],
++line|z9-[isoline=step_100],
+ {color: @isoline100;}
+ 
+ line|z14-[isoline=step_50],
+@@ -863,11 +878,23 @@
+ {color: @isoline10;}
+ 
+ 
+-/* Coarse overview — Kartverket-like thin brown index lines */
++/* NaviOverview coarse relief — lighter than z10 leaf ladder for a soft handoff */
++line|z7-8[isoline=step_1000],
++{width: 0.7; opacity: 0.35;}
++line|z9[isoline=step_1000],
++{width: 0.85; opacity: 0.45;}
++line|z9[isoline=step_100],
++{width: 0.5; opacity: 0.28;}
++
++/* Coarse overview — Kartverket-like thin brown index lines (leaf z10) */
+ line|z10[isoline=step_1000],
+ {width: 1.0; opacity: 0.55;}
+ line|z10[isoline=step_500],
+ {width: 0.6; opacity: 0.35;}
++line|z10[isoline=step_100],
++{width: 0.55; opacity: 0.3;}
++line|z11[isoline=step_100],
++{width: 0.6; opacity: 0.25;}
+ 
+ line|z11[isoline=step_1000],
+ {width: 0.8; opacity: 0.4;}
+--- a/data/styles/default/include/priorities_1_BG-by-size.prio.txt
++++ b/data/styles/default/include/priorities_1_BG-by-size.prio.txt
+@@ -131,12 +131,12 @@
+ === 140
+ 
+ landuse-flowerbed                                   # area z16-
+-natural-scrub                                       # area z11-
++natural-scrub                                       # area z7-
+ === 130
+ 
+ landuse-grass                                       # area z11-
+ natural-grassland                                   # area z11-
+-natural-heath                                       # area z11-
++natural-heath                                       # area z7-
+ === 120
+ 
+ area:highway-footway                                # area z14- (also has caption z15-)
+@@ -205,10 +205,10 @@
+ leisure-park-private                                # area z10- (also has icon z14-, caption(optional) z14-)
+ === 70
+ 
+-landuse-forest                                      # area z10- (also has icon z13-, caption(optional) z14-)
+-landuse-forest-coniferous                           # area z10- (also has icon z13-, caption(optional) z14-)
+-landuse-forest-deciduous                            # area z10- (also has icon z13-, caption(optional) z14-)
+-landuse-forest-mixed                                # area z10- (also has icon z13-, caption(optional) z14-)
++landuse-forest                                      # area z7- (also has icon z13-, caption(optional) z14-)
++landuse-forest-coniferous                           # area z7- (also has icon z13-, caption(optional) z14-)
++landuse-forest-deciduous                            # area z7- (also has icon z13-, caption(optional) z14-)
++landuse-forest-mixed                                # area z7- (also has icon z13-, caption(optional) z14-)
+ === 60
+ 
+ amenity-waste_transfer_station                      # area z13- (also has icon z17-, caption(optional) z18-)
+--- a/data/styles/default/include/priorities_3_FG.prio.txt
++++ b/data/styles/default/include/priorities_3_FG.prio.txt
+@@ -586,8 +586,8 @@
+ === 60
+ 
+ isoline-step_10                                     # line z15- (also has pathtext z17-)
+-isoline-step_100                                    # line z12- (also has pathtext z14-)
+-isoline-step_1000                                   # line z10- (also has pathtext z11-)
++isoline-step_100                                    # line z9- (also has pathtext z14-)
++isoline-step_1000                                   # line z7- (also has pathtext z11-)
+ isoline-step_50                                     # line z14- (also has pathtext z16-)
+ isoline-step_500                                    # line z10- (also has pathtext z12-)
+ isoline-zero                                        # line z15- (also has pathtext z17-)

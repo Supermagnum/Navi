@@ -264,3 +264,31 @@ pub fn mwm_installed(data_dir: String) -> FfiMwmInstalled {
         sidecar_count,
     }
 }
+
+#[derive(uniffi::Record, Debug, Clone)]
+pub struct FfiOverviewSideloadResult {
+    pub ok: bool,
+    pub installed: u32,
+    pub error: Option<String>,
+}
+
+/// Debug/trial: copy `NaviOverview-*.mwm` from [trial_dir] into the active release.
+/// Debuggable builds only on the Android side; this FFI itself is always available.
+#[uniffi::export]
+pub fn mwm_sideload_overviews(data_dir: String, trial_dir: String) -> FfiOverviewSideloadResult {
+    match driver_break_core::mwm::sideload_overviews_from_dir(
+        Path::new(&data_dir),
+        Path::new(&trial_dir),
+    ) {
+        Ok(n) => FfiOverviewSideloadResult {
+            ok: true,
+            installed: n as u32,
+            error: None,
+        },
+        Err(e) => FfiOverviewSideloadResult {
+            ok: false,
+            installed: 0,
+            error: Some(e),
+        },
+    }
+}

@@ -1,0 +1,40 @@
+From: Navi
+Subject: [PATCH] navi: tolerate fake overview MWMs in Storage
+
+NaviOverview-* files are registered as Storage "fake countries" (not in
+countries.txt). RegisterLocalFile must not call GetCountryFile on them;
+GetParentIdFor must not CHECK when the id is absent from the tree.
+
+---
+--- a/libs/storage/storage.cpp
++++ b/libs/storage/storage.cpp
+@@ -1371,10 +1371,14 @@
+   uint64_t const size = ptr->GetSize(MapFileType::Map);
+   LOG(LINFO, ("Found file:", countryId, "in directory:", ptr->GetDirectory(), "with size:", size));
+ 
+-  /// Funny, but ptr->GetCountryFile() has valid name only. Size and sha1 are not initialized.
+-  /// @todo Store only name (CountryId) in LocalCountryFile instead of CountryFile?
+-  if (m_currentVersion == ptr->GetVersion() && size != GetCountryFile(countryId).GetRemoteSize())
+-    LOG(LWARNING, ("Inconsistent MWM and version for", *ptr));
++  // Fake countries (NaviOverview-*, custom sideloads) are absent from countries.txt.
++  if (IsLeaf(countryId))
++  {
++    /// Funny, but ptr->GetCountryFile() has valid name only. Size and sha1 are not initialized.
++    /// @todo Store only name (CountryId) in LocalCountryFile instead of CountryFile?
++    if (m_currentVersion == ptr->GetVersion() && size != GetCountryFile(countryId).GetRemoteSize())
++      LOG(LWARNING, ("Inconsistent MWM and version for", *ptr));
++  }
+ }
+ 
+ void Storage::DeleteCountryFiles(CountryId const & countryId, MapFileType type, bool deferredDelete)
+@@ -2359,7 +2363,9 @@
+ 
+   CountryTree::NodesBufferT nodes;
+   m_countries.Find(countryId, nodes);
+-  CHECK(!nodes.empty(), (countryId));
++  // Navi: fake countries (NaviOverview-*) are absent from countries.txt.
++  if (nodes.empty())
++    return {};
+ 
+   if (nodes.size() > 1)
+   {

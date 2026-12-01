@@ -13,3 +13,6 @@
 0013-navi-nonmotor-tunnel-access.patch
 0014-navi-car-tunnel-soft-avoid.patch
 0015-navi-overview-isolines-z10.patch
+0016-navi-multi-world-overview-z7-9.patch
+0017-navi-register-fake-overview-mwm.patch
+0018-navi-skip-search-without-sdx.patch

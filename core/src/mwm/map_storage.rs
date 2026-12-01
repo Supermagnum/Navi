@@ -209,6 +209,17 @@ pub fn delete_leaf(data_dir: &Path, leaf_id: &str) -> Result<u64, String> {
         freed += file_len(&sc);
         let _ = fs::remove_file(&sc);
     }
+    // Region overview MWM (if published) is deleted with the leaf.
+    for path in [
+        super::storage::overview_mwm_path(&release, leaf_id),
+        super::storage::overview_meta_path(&release, leaf_id),
+        super::storage::overview_leaf_link_path(&release, leaf_id),
+    ] {
+        if path.is_file() {
+            freed += file_len(&path);
+            let _ = fs::remove_file(&path);
+        }
+    }
     Ok(freed)
 }
 

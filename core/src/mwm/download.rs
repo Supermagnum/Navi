@@ -9,7 +9,7 @@ use std::time::Duration;
 use reqwest::header::{HeaderMap, HeaderValue, USER_AGENT};
 use thiserror::Error;
 
-use super::catalog::{CatalogLeaf, MwmCatalog};
+use super::catalog::{CatalogLeaf, CatalogOverview, MwmCatalog};
 use super::checksum::{verify_path_sha1_base64, verify_path_sha256, ChecksumError};
 use super::comaps::{percent_encode_leaf_id, ComapsDiscovery, CountriesTxt};
 use super::fingerprint::{
@@ -19,7 +19,7 @@ use super::flag::mwm_client_enabled;
 use super::release::{begin_staging, mark_staging_complete, ReleaseSwitchError};
 use super::storage::{
     attribution_json_path, attribution_md_path, catalog_snapshot_path, leaf_mwm_path,
-    leaf_sidecar_path,
+    leaf_sidecar_path, overview_leaf_link_path, overview_meta_path, overview_mwm_path,
 };
 use crate::download::http::{
     progress_label_for_resume, stream_get_to_file_blocking, StreamDownloadOpts, DEFAULT_RETRIES,
@@ -457,8 +457,215 @@ pub fn download_leaf_set_with(
         results.push(result);
     }
 
+    // Overview MWMs are optional: old catalogs without `overviews` are unchanged.
+    // Soft-fail so a missing overview publish cannot block leaf installs.
+    if let Err(e) = download_overviews_for_leaves(
+        &staging,
+        catalog,
+        navi_origin,
+        &leaves,
+        opts.cancel,
+        progress,
+    ) {
+        if e.to_string() == CANCELLED {
+            return Err(e);
+        }
+        // Keep going; sync_overviews_for_installed may retry later.
+        let _ = e;
+    }
+
     mark_staging_complete(&staging)?;
     Ok(results)
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+struct OverviewMetaOnDisk {
+    content_id: String,
+    sha256: String,
+    bytes: u64,
+}
+
+fn read_overview_meta(path: &Path) -> Option<OverviewMetaOnDisk> {
+    let text = fs::read_to_string(path).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+fn write_overview_meta(path: &Path, meta: &OverviewMetaOnDisk) -> Result<(), MwmDownloadError> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let text = serde_json::to_string(meta)
+        .map_err(|e| MwmDownloadError::Other(format!("overview meta: {e}")))?;
+    fs::write(path, text)?;
+    Ok(())
+}
+
+fn expose_overview_in_leaves(
+    release_or_staging: &Path,
+    region_id: &str,
+) -> Result<(), MwmDownloadError> {
+    let src = overview_mwm_path(release_or_staging, region_id);
+    let dest = overview_leaf_link_path(release_or_staging, region_id);
+    if !src.is_file() {
+        return Ok(());
+    }
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    if dest.is_file() {
+        let same = fs::metadata(&src)
+            .ok()
+            .zip(fs::metadata(&dest).ok())
+            .is_some_and(|(a, b)| a.len() == b.len());
+        if same {
+            return Ok(());
+        }
+        let _ = fs::remove_file(&dest);
+    }
+    // Prefer hardlink (same fs); fall back to copy.
+    if fs::hard_link(&src, &dest).is_ok() {
+        return Ok(());
+    }
+    fs::copy(&src, &dest)?;
+    Ok(())
+}
+
+fn overview_up_to_date(release_or_staging: &Path, ov: &CatalogOverview) -> bool {
+    let mwm = overview_mwm_path(release_or_staging, &ov.region);
+    let meta_path = overview_meta_path(release_or_staging, &ov.region);
+    let Some(meta) = read_overview_meta(&meta_path) else {
+        return false;
+    };
+    if meta.content_id != ov.content_id {
+        return false;
+    }
+    verify_path_sha256(&mwm, Some(ov.bytes), &ov.sha256).is_ok()
+}
+
+/// Fetch one overview MWM (SHA-256 from catalog; never countries.txt SHA-1).
+fn download_one_overview(
+    release_or_staging: &Path,
+    ov: &CatalogOverview,
+    navi_origin: &str,
+    cancel: CancelFlag<'_>,
+) -> Result<bool, MwmDownloadError> {
+    if overview_up_to_date(release_or_staging, ov) {
+        expose_overview_in_leaves(release_or_staging, &ov.region)?;
+        return Ok(false);
+    }
+    let dest = overview_mwm_path(release_or_staging, &ov.region);
+    if dest.is_file() {
+        let _ = fs::remove_file(&dest);
+    }
+    download_navi_file(navi_origin, &ov.url, &dest, cancel)?;
+    verify_path_sha256(&dest, Some(ov.bytes), &ov.sha256)?;
+    write_overview_meta(
+        &overview_meta_path(release_or_staging, &ov.region),
+        &OverviewMetaOnDisk {
+            content_id: ov.content_id.clone(),
+            sha256: ov.sha256.clone(),
+            bytes: ov.bytes,
+        },
+    )?;
+    expose_overview_in_leaves(release_or_staging, &ov.region)?;
+    Ok(true)
+}
+
+/// Download overview files for the given leaf ids (plus other already-present
+/// leaves under the same release when `also_neighbours` is true via caller).
+pub fn download_overviews_for_leaves(
+    release_or_staging: &Path,
+    catalog: &MwmCatalog,
+    navi_origin: &str,
+    leaf_ids: &[String],
+    cancel: CancelFlag<'_>,
+    progress: &mut DownloadProgress,
+) -> Result<usize, MwmDownloadError> {
+    if catalog.overviews.is_empty() {
+        return Ok(0);
+    }
+    let mut downloaded = 0usize;
+    let mut seen = BTreeSet::new();
+    for leaf_id in leaf_ids {
+        if WORLD_OVERLAY_LEAF_IDS.contains(&leaf_id.as_str()) {
+            continue;
+        }
+        if !seen.insert(leaf_id.clone()) {
+            continue;
+        }
+        let Some(ov) = catalog.overview_for_region(leaf_id) else {
+            continue;
+        };
+        if cancelled(cancel) {
+            return Err(MwmDownloadError::Other(CANCELLED.into()));
+        }
+        progress.current_label = format!("overview {}", ov.region);
+        if download_one_overview(release_or_staging, ov, navi_origin, cancel)? {
+            downloaded += 1;
+        }
+    }
+    Ok(downloaded)
+}
+
+/// Debug/trial helper: copy `NaviOverview-*.mwm` from [trial_dir] into the
+/// active release `overviews/` (+ leaves hardlink). SHA-256 becomes the
+/// `content_id`. Returns the number of files installed.
+pub fn sideload_overviews_from_dir(data_dir: &Path, trial_dir: &Path) -> Result<usize, String> {
+    let version = super::release::read_active_version(data_dir)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "no active release".to_string())?
+        .version;
+    let release = super::storage::release_dir(data_dir, &version);
+    fs::create_dir_all(release.join("overviews")).map_err(|e| e.to_string())?;
+    fs::create_dir_all(release.join("leaves")).map_err(|e| e.to_string())?;
+    let mut n = 0usize;
+    let rd = fs::read_dir(trial_dir).map_err(|e| e.to_string())?;
+    for entry in rd.flatten() {
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !name.starts_with(super::storage::OVERVIEW_FILE_PREFIX) || !name.ends_with(".mwm") {
+            continue;
+        }
+        let stem = name.trim_end_matches(".mwm");
+        let region = stem
+            .strip_prefix(super::storage::OVERVIEW_FILE_PREFIX)
+            .unwrap_or(stem);
+        let bytes = fs::read(&path).map_err(|e| e.to_string())?;
+        let sha = super::checksum::sha256_hex_of_bytes(&bytes);
+        let dest = overview_mwm_path(&release, region);
+        fs::write(&dest, &bytes).map_err(|e| e.to_string())?;
+        write_overview_meta(
+            &overview_meta_path(&release, region),
+            &OverviewMetaOnDisk {
+                content_id: sha.clone(),
+                sha256: sha,
+                bytes: bytes.len() as u64,
+            },
+        )
+        .map_err(|e| e.to_string())?;
+        expose_overview_in_leaves(&release, region).map_err(|e| e.to_string())?;
+        n += 1;
+    }
+    Ok(n)
+}
+
+/// Ensure overviews exist for every installed leaf that has a catalog entry.
+/// Used when leaf MWMs are already present so an early install return still
+/// picks up newly published overview files.
+pub fn sync_overviews_for_installed(
+    data_dir: &Path,
+    catalog: &MwmCatalog,
+    navi_origin: &str,
+    leaf_ids: &[String],
+    cancel: CancelFlag<'_>,
+    progress: &mut DownloadProgress,
+) -> Result<usize, MwmDownloadError> {
+    if catalog.overviews.is_empty() {
+        return Ok(0);
+    }
+    let release = super::storage::release_dir(data_dir, &catalog.version);
+    fs::create_dir_all(release.join("overviews"))?;
+    download_overviews_for_leaves(&release, catalog, navi_origin, leaf_ids, cancel, progress)
 }
 
 /// Test-friendly install of already-fetched bytes into staging (shared-leaf +
@@ -713,5 +920,40 @@ mod tests {
                 "Norway_Hedmark".to_string(),
             ]
         );
+    }
+
+    #[test]
+    fn overview_skips_when_content_id_unchanged() {
+        with_mwm_client_override(Some(true), || {
+            let dir = tempdir().unwrap();
+            let staging = begin_staging(dir.path(), "261105").unwrap();
+            let bytes = b"overview-mwm-bytes";
+            let sha = sha256_hex_of_bytes(bytes);
+            let ov = CatalogOverview {
+                region: "Norway_Oppland".into(),
+                file: "NaviOverview-Norway_Oppland.mwm".into(),
+                url: "261105/overviews/NaviOverview-Norway_Oppland.mwm".into(),
+                bytes: bytes.len() as u64,
+                sha256: sha.clone(),
+                scales: vec![7, 9],
+                content_id: "cid-1".into(),
+            };
+            let mwm = overview_mwm_path(&staging, &ov.region);
+            fs::create_dir_all(mwm.parent().unwrap()).unwrap();
+            fs::write(&mwm, bytes).unwrap();
+            write_overview_meta(
+                &overview_meta_path(&staging, &ov.region),
+                &OverviewMetaOnDisk {
+                    content_id: "cid-1".into(),
+                    sha256: sha,
+                    bytes: ov.bytes,
+                },
+            )
+            .unwrap();
+            assert!(overview_up_to_date(&staging, &ov));
+            let mut changed = ov.clone();
+            changed.content_id = "cid-2".into();
+            assert!(!overview_up_to_date(&staging, &changed));
+        });
     }
 }

@@ -9,6 +9,8 @@ pub const ACTIVE_FILE: &str = "active.json";
 pub const WORLD_RELEASE_FILE: &str = "world-release.json";
 pub const WORLD_MWM_FILE: &str = "World.mwm";
 pub const WORLD_COASTS_MWM_FILE: &str = "WorldCoasts.mwm";
+/// Prefix for region overview MWMs (`NaviOverview-<region>.mwm`). Must not start with `World`.
+pub const OVERVIEW_FILE_PREFIX: &str = "NaviOverview-";
 
 #[derive(Debug, Clone)]
 pub struct MwmPaths {
@@ -83,6 +85,37 @@ pub fn leaf_sidecar_path(release_or_staging: &Path, leaf_id: &str) -> PathBuf {
         .join(format!("{leaf_id}.navi-sidecar.v1.zst"))
 }
 
+/// Country-file name for a region overview (`NaviOverview-<region>`).
+pub fn overview_country_id(region_id: &str) -> String {
+    format!("{OVERVIEW_FILE_PREFIX}{region_id}")
+}
+
+/// True when `name` is a Navi region overview (draw-only World-type MWM).
+pub fn is_overview_country_id(name: &str) -> bool {
+    name.starts_with(OVERVIEW_FILE_PREFIX)
+}
+
+/// Canonical overview MWM path under `releases/{ver}/overviews/`.
+pub fn overview_mwm_path(release_or_staging: &Path, region_id: &str) -> PathBuf {
+    release_or_staging
+        .join("overviews")
+        .join(format!("{}.mwm", overview_country_id(region_id)))
+}
+
+/// Sidecar JSON next to the overview MWM that stores `content_id` for skip-download.
+pub fn overview_meta_path(release_or_staging: &Path, region_id: &str) -> PathBuf {
+    release_or_staging
+        .join("overviews")
+        .join(format!("{}.meta.json", overview_country_id(region_id)))
+}
+
+/// CoMaps-visible copy under `leaves/` (version symlink / mirror picks this up).
+pub fn overview_leaf_link_path(release_or_staging: &Path, region_id: &str) -> PathBuf {
+    release_or_staging
+        .join("leaves")
+        .join(format!("{}.mwm", overview_country_id(region_id)))
+}
+
 pub fn catalog_snapshot_path(release_or_staging: &Path) -> PathBuf {
     release_or_staging.join("catalog.json")
 }
@@ -124,6 +157,16 @@ mod tests {
             leaf_sidecar_path(&p.staging_release("261105"), "Norway_Hedmark"),
             PathBuf::from("/data/mwm/staging/261105/sidecars/Norway_Hedmark.navi-sidecar.v1.zst")
         );
+        assert_eq!(
+            overview_mwm_path(&p.release("261105"), "Norway_Oppland"),
+            PathBuf::from("/data/mwm/releases/261105/overviews/NaviOverview-Norway_Oppland.mwm")
+        );
+        assert_eq!(
+            overview_leaf_link_path(&p.release("261105"), "Norway_Oppland"),
+            PathBuf::from("/data/mwm/releases/261105/leaves/NaviOverview-Norway_Oppland.mwm")
+        );
+        assert!(is_overview_country_id("NaviOverview-Norway_Oppland"));
+        assert!(!is_overview_country_id("World"));
         assert_eq!(p.world_mwm(), PathBuf::from("/data/mwm/World.mwm"));
         assert_eq!(
             p.world_coasts_mwm(),

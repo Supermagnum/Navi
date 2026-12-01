@@ -535,13 +535,30 @@ class MainActivity : ComponentActivity() {
         } else if (intent.action == Intent.ACTION_MAIN) {
             NaviMapTestHooks.disableGpsFollow = false
         }
-        if (intent.hasExtra("navi_contours_enabled")) {
+        if (intent.getBooleanExtra("navi_datex_refresh", false)) {
+            NaviMapTestHooks.requestDatexRefresh = true
+        }
+        // Tablet / harness (debug + releasetest): force opt-in 3D and contours.
+        // On the drape path, 3D also mounts the Mapterhorn hillshade overlay.
+        if (intent.hasExtra("navi_opt_in_3d") && NaviMapTestHooks.replayHooksEnabled()) {
+            val on = intent.getBooleanExtra("navi_opt_in_3d", false)
+            NaviMapTestHooks.requestOptIn3d = on
+            android.util.Log.i("NaviCamera", "requestOptIn3d=$on")
+        }
+        if (intent.hasExtra("navi_contours_enabled") && NaviMapTestHooks.replayHooksEnabled()) {
             val on = intent.getBooleanExtra("navi_contours_enabled", false)
             NaviMapTestHooks.requestContoursEnabled = on
             android.util.Log.i("NaviCamera", "requestContoursEnabled=$on")
         }
-        if (intent.getBooleanExtra("navi_datex_refresh", false)) {
-            NaviMapTestHooks.requestDatexRefresh = true
+        // Debug/trial: sideload NaviOverview-*.mwm before Scandinavia is live.
+        intent.getStringExtra("navi_overview_sideload_dir")?.trim()?.takeIf { it.isNotEmpty() }?.let { dir ->
+            if (NaviMapTestHooks.replayHooksEnabled()) {
+                val n = OverviewSideload.installFromDir(this, java.io.File(dir))
+                android.util.Log.i("OverviewSideload", "intent dir=$dir installed=$n")
+                if (n > 0) {
+                    ComapsSessionBootstrap.onMwmsChanged(this)
+                }
+            }
         }
         intent.getStringExtra("navi_overlay_polyline_file")?.trim()?.takeIf { it.isNotEmpty() }?.let { path ->
             val poly =

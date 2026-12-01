@@ -51,6 +51,29 @@ pub struct MwmCatalog {
     pub elevation_policy_version: Option<u32>,
     #[serde(default)]
     pub non_routable_leaves: Vec<String>,
+    /// Optional low-zoom overview MWMs (`NaviOverview-<region>.mwm`). Absent on older catalogs.
+    #[serde(default)]
+    pub overviews: Vec<CatalogOverview>,
+}
+
+/// One region overview MWM published beside the leaf set (geometry for scales 7–9).
+///
+/// Verified with catalog SHA-256 only — never against `countries.txt` SHA-1.
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+pub struct CatalogOverview {
+    /// Matches a leaf region id (e.g. `Norway_Oppland`).
+    pub region: String,
+    /// File basename, typically `NaviOverview-<region>.mwm`.
+    pub file: String,
+    /// Path under `/mwm/` on navi-server (e.g. `261105/overviews/NaviOverview-Norway_Oppland.mwm`).
+    pub url: String,
+    pub bytes: u64,
+    pub sha256: String,
+    /// Draw scale range advertised by the publisher (usually `[7, 9]`).
+    #[serde(default)]
+    pub scales: Vec<u32>,
+    /// Stable content fingerprint; skip re-download when unchanged on disk.
+    pub content_id: String,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -228,6 +251,11 @@ impl MwmCatalog {
         self.leaves.iter().find(|l| l.id == id)
     }
 
+    /// Overview entry whose `region` equals `region_id`, if the catalog publishes one.
+    pub fn overview_for_region(&self, region_id: &str) -> Option<&CatalogOverview> {
+        self.overviews.iter().find(|o| o.region == region_id)
+    }
+
     pub fn leaves_for_bake_id(&self, bake_id: &str) -> Option<&[String]> {
         self.region_to_leaves.get(bake_id).map(|v| v.as_slice())
     }
@@ -385,5 +413,32 @@ mod tests {
         let bad = example_json().replacen(SCHEMA_V2, "navi-mwm-catalog/v999", 1);
         let err = parse_catalog_json(&bad).unwrap_err();
         assert!(matches!(err, CatalogError::UnsupportedSchema(_)));
+    }
+
+    #[test]
+    fn parses_catalog_without_overviews() {
+        let c = parse_catalog_json(example_json()).expect("example catalog");
+        assert!(c.overviews.is_empty());
+        assert!(c.overview_for_region("Norway_Hedmark").is_none());
+    }
+
+    #[test]
+    fn parses_optional_overviews_array() {
+        let mut value: serde_json::Value = serde_json::from_str(example_json()).unwrap();
+        value["overviews"] = serde_json::json!([{
+            "region": "Norway_Oppland",
+            "file": "NaviOverview-Norway_Oppland.mwm",
+            "url": "261105/overviews/NaviOverview-Norway_Oppland.mwm",
+            "bytes": 12,
+            "sha256": "aa".repeat(32),
+            "scales": [7, 9],
+            "content_id": "ov-oppland-1"
+        }]);
+        let c = parse_catalog_json(&value.to_string()).expect("catalog with overviews");
+        assert_eq!(c.overviews.len(), 1);
+        let ov = c.overview_for_region("Norway_Oppland").expect("overview");
+        assert_eq!(ov.content_id, "ov-oppland-1");
+        assert_eq!(ov.scales, vec![7, 9]);
+        assert_eq!(ov.file, "NaviOverview-Norway_Oppland.mwm");
     }
 }

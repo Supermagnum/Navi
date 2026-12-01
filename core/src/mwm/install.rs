@@ -20,13 +20,17 @@ use super::comaps::{
 use super::comaps_fallback::{
     catalog_snapshot_json, resolve_mwm_catalog, CatalogResolveSource, ResolvedCatalog,
 };
-use super::download::{download_leaf_set_with, DownloadProgress, LeafSetOptions, MwmDownloadError};
+use super::download::{
+    download_leaf_set_with, sync_overviews_for_installed, DownloadProgress, LeafSetOptions,
+    MwmDownloadError,
+};
 use super::flag::mwm_client_enabled;
 use super::release::{
     activate_release, merge_staging_into_release, read_active_version, read_world_release,
 };
 use super::storage::{
-    leaf_mwm_path, leaf_sidecar_path, release_dir, world_coasts_mwm_path, world_mwm_path,
+    is_overview_country_id, leaf_mwm_path, leaf_sidecar_path, release_dir, world_coasts_mwm_path,
+    world_mwm_path,
 };
 
 #[derive(Debug, Clone, Default)]
@@ -54,8 +58,12 @@ pub fn installed_leaf_ids(data_dir: &Path, version: &str) -> Vec<String> {
                     let name = e.file_name().to_string_lossy().into_owned();
                     let stem = name.strip_suffix(".mwm")?;
                     let meta = e.metadata().ok()?;
-                    (meta.is_file() && meta.len() > 0 && stem != "World" && stem != "WorldCoasts")
-                        .then(|| stem.to_string())
+                    (meta.is_file()
+                        && meta.len() > 0
+                        && stem != "World"
+                        && stem != "WorldCoasts"
+                        && !is_overview_country_id(stem))
+                    .then(|| stem.to_string())
                 })
                 .collect()
         })
@@ -276,6 +284,26 @@ fn install_leaf_set_resolved(
     }
     let need_world = !same_release || !world_root_ok;
     if to_download.is_empty() && !need_world {
+        // Leaves already present: still sync optional overview MWMs (and
+        // overviews for every installed neighbour leaf in this release).
+        let mut overview_targets: Vec<String> = want.iter().cloned().collect();
+        for id in installed_leaf_ids(data_dir, &catalog.version) {
+            if !overview_targets.iter().any(|x| x == &id) {
+                overview_targets.push(id);
+            }
+        }
+        if let Err(e) = sync_overviews_for_installed(
+            data_dir,
+            catalog,
+            navi_origin,
+            &overview_targets,
+            cancel,
+            progress,
+        ) {
+            if e.to_string() == super::download::CANCELLED {
+                return Err(e);
+            }
+        }
         report.sidecars_installed = installed_sidecar_count(data_dir, &catalog.version);
         return Ok(report);
     }
@@ -307,6 +335,28 @@ fn install_leaf_set_resolved(
         activate_release(data_dir, &catalog.version).map_err(MwmDownloadError::Release)?;
         report.activated_new_release = true;
     }
+
+    // Overviews for newly downloaded leaves land via staging; also sync for
+    // every installed neighbour (optional neighbour overviews).
+    let mut overview_targets: Vec<String> = want.iter().cloned().collect();
+    for id in installed_leaf_ids(data_dir, &catalog.version) {
+        if !overview_targets.iter().any(|x| x == &id) {
+            overview_targets.push(id);
+        }
+    }
+    if let Err(e) = sync_overviews_for_installed(
+        data_dir,
+        catalog,
+        navi_origin,
+        &overview_targets,
+        cancel,
+        progress,
+    ) {
+        if e.to_string() == super::download::CANCELLED {
+            return Err(e);
+        }
+    }
+
     report.sidecars_installed = installed_sidecar_count(data_dir, &catalog.version);
     Ok(report)
 }
@@ -325,6 +375,7 @@ mod tests {
         fs::write(leaves.join("Norway_Oppland.mwm"), b"y").unwrap();
         fs::write(leaves.join("World.mwm"), b"w").unwrap();
         fs::write(leaves.join("WorldCoasts.mwm"), b"w").unwrap();
+        fs::write(leaves.join("NaviOverview-Norway_Oppland.mwm"), b"ov").unwrap();
         fs::write(leaves.join("Empty.mwm"), b"").unwrap();
         fs::write(leaves.join("Norway_Hedmark.mwm.partial"), b"p").unwrap();
         assert_eq!(
