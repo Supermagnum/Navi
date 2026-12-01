@@ -74,7 +74,7 @@ NaviOverview isolines exemption with contours off).
  #include "indexer/scale_index.hpp"
  #include "indexer/unique_index.hpp"
  
-@@ -219,28 +220,21 @@
+@@ -219,28 +220,19 @@ void DataSource::ForEachInIntervals(ReaderCallback const & fn, covering::Coverin
  
    // Navi: draw every World-type MWM in range (official World + NaviOverview-*).
    // Keep a single COASTS slot (last wins), matching stock CoMaps.
@@ -116,7 +116,7 @@ NaviOverview isolines exemption with contours off).
  void DataSource::ForEachFeatureIDInRect(FeatureIdCallback const & f, m2::RectD const & rect, int scale,
 --- a/libs/indexer/utils.hpp
 +++ b/libs/indexer/utils.hpp
-@@ -9,6 +9,8 @@
+@@ -9,6 +9,8 @@ class DataSource;
  
  namespace indexer
  {
@@ -127,7 +127,7 @@ NaviOverview isolines exemption with contours off).
  }  // namespace indexer
 --- a/libs/indexer/utils.cpp
 +++ b/libs/indexer/utils.cpp
-@@ -8,22 +8,28 @@
+@@ -8,23 +8,29 @@
  namespace indexer
  {
  using namespace std;
@@ -172,7 +172,7 @@ NaviOverview isolines exemption with contours off).
  #include "indexer/mwm_set.hpp"
  #include "indexer/scales.hpp"
  
-@@ -42,6 +43,7 @@
+@@ -43,6 +44,7 @@
  
  #include <array>
  #include <functional>
@@ -180,7 +180,7 @@ NaviOverview isolines exemption with contours off).
  #include <vector>
  
  namespace df
-@@ -424,11 +426,10 @@
+@@ -424,9 +426,8 @@ void RuleDrawer::operator()(FeatureType & f)
    // Navi: overview isolines in NaviOverview-* are part of the base map and ignore
    // the contour-lines toggle (leaf isolines still respect IsolinesEnabled).
    bool const isIsoline = ftypes::IsIsolineChecker::Instance()(types);
@@ -194,8 +194,7 @@ NaviOverview isolines exemption with contours off).
      return;
 --- a/libs/indexer/CMakeLists.txt
 +++ b/libs/indexer/CMakeLists.txt
-@@ -109,8 +109,10 @@
-   map_style_reader.hpp
+@@ -110,6 +110,8 @@ set(SRC
    metadata_serdes.cpp
    metadata_serdes.hpp
    mwm_set.cpp
@@ -204,10 +203,9 @@ NaviOverview isolines exemption with contours off).
 +  overview_isolines.hpp
    osm_element.cpp
    osm_element.hpp
-   postcodes_matcher.cpp  # it's in indexer EditableMapObject depends on postcodes_matcher
 --- a/libs/indexer/indexer_tests/CMakeLists.txt
 +++ b/libs/indexer/indexer_tests/CMakeLists.txt
-@@ -27,6 +27,7 @@
+@@ -27,5 +27,6 @@ set(SRC
    interval_index_test.cpp
    metadata_serdes_tests.cpp
    mwm_set_test.cpp

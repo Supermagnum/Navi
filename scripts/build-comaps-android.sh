@@ -27,6 +27,8 @@ git checkout --force "$SHA"
 git clean -fd -- libs/routing/navi_wetland_cost.cpp libs/routing/navi_wetland_cost.hpp \
   libs/routing/navi_vehicle_cost.cpp libs/routing/navi_vehicle_cost.hpp \
   libs/routing/navi_tunnel_access.hpp \
+  libs/indexer/mwm_interval_selection.hpp libs/indexer/overview_isolines.hpp \
+  libs/indexer/indexer_tests/navi_overview_world_test.cpp \
   android/sdk/src/main/cpp/navi 2>/dev/null || true
 while IFS= read -r patch || [[ -n "$patch" ]]; do
   [[ -z "$patch" || "$patch" =~ ^# ]] && continue

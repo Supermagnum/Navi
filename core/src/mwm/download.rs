@@ -530,6 +530,13 @@ fn download_one_overview(
     cancel: CancelFlag<'_>,
 ) -> Result<bool, MwmDownloadError> {
     if overview_up_to_date(release_or_staging, ov) {
+        log::info!(
+            target: "NaviOverview",
+            "skip re-download region={} content_id={} sha256={}",
+            ov.region,
+            ov.content_id,
+            ov.sha256
+        );
         remove_legacy_overview_leaf_link(release_or_staging, &ov.region);
         return Ok(false);
     }
