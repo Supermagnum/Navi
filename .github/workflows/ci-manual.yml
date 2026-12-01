@@ -223,7 +223,8 @@ jobs:
       - name: Setup Android SDK
         uses: android-actions/setup-android@v4
         with:
-          packages: platform-tools
+          # compileSdk 37.2 (Compose BOM 2026.11+); package id is android-37.2.
+          packages: platform-tools platforms;android-37.2
 
       - name: Cache Gradle
         uses: gradle/actions/setup-gradle@v6
