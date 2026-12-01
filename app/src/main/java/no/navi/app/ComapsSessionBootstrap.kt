@@ -19,6 +19,8 @@ import java.util.concurrent.Executors
  * active.json, world-release.json
  * World.mwm, WorldCoasts.mwm            (promoted by activate_release)
  * releases/{ver}/leaves/{Leaf}.mwm
+ * releases/{ver}/overviews/NaviOverview-*.mwm (+ .meta.json content_id)
+ *   (draw-only; Framework::RegisterMap — not under leaves/ / Storage)
  * releases/{ver}/sidecars/...           (optional)
  * ```
  * CoMaps scans the MWM files inside `{writable}/{version}` (version = up to 6 digits) and reads
@@ -481,6 +483,16 @@ object ComapsSessionBootstrap {
         runCatching { file.writeText(updated) }
             .onSuccess { Log.i(TAG, "countries.txt v $current -> $active (active release dir)") }
             .onFailure { Log.w(TAG, "countries.txt version align failed", it) }
+    }
+
+    /**
+     * Stage CoMaps resource files (including `packed_polygons.bin`) into the MWM
+     * root. Safe to call before the first leaf install so overview neighbour
+     * selection can read border rects without waiting for a CoMaps session open.
+     */
+    fun ensureResourcesStaged(context: Context): Boolean {
+        val root = MwmDataDir.mwmRoot(context)
+        return stageResources(context.applicationContext, root)
     }
 
     /** Copy `assets/comaps-data` next to World.mwm once per app install/update. */

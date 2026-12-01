@@ -12,3 +12,8 @@
 0012-navi-routes-builder-skip-world.patch
 0013-navi-nonmotor-tunnel-access.patch
 0014-navi-car-tunnel-soft-avoid.patch
+0015-navi-overview-isolines-z10.patch
+0016-navi-multi-world-overview-z7-9.patch
+0018-navi-skip-search-without-sdx.patch
+0019-navi-register-overviews-without-storage.patch
+0020-navi-overview-multi-world-tests.patch

@@ -1401,6 +1401,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_navi_checksum_func_mwm_list_regions(
     ): Int
+    external fun uniffi_navi_checksum_func_mwm_sideload_overviews(
+    ): Int
     external fun uniffi_navi_checksum_func_mwm_migration_discard(
     ): Int
     external fun uniffi_navi_checksum_func_mwm_migration_forget_kept(
@@ -2181,6 +2183,8 @@ internal object UniffiLib {
     external fun uniffi_navi_fn_func_mwm_installed(`dataDir`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_navi_fn_func_mwm_list_regions(`naviOrigin`: RustBuffer.ByValue,`dataDir`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_navi_fn_func_mwm_sideload_overviews(`dataDir`: RustBuffer.ByValue,`trialDir`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_navi_fn_func_mwm_migration_discard(`dataDir`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Byte
@@ -3286,6 +3290,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_navi_checksum_func_mwm_list_regions() and 0xFFFF) != 23808) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_navi_checksum_func_mwm_sideload_overviews() and 0xFFFF) != 41810) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_navi_checksum_func_mwm_migration_discard() and 0xFFFF) != 41547) {
@@ -6751,6 +6758,49 @@ public object FfiConverterTypeFfiMwmRegionList: FfiConverterRustBuffer<FfiMwmReg
             FfiConverterOptionalString.write(value.`error`, buf)
             FfiConverterString.write(value.`version`, buf)
             FfiConverterSequenceTypeFfiMwmRegion.write(value.`regions`, buf)
+    }
+}
+
+
+
+data class FfiOverviewSideloadResult (
+    var `ok`: kotlin.Boolean
+    , 
+    var `installed`: kotlin.UInt
+    , 
+    var `error`: kotlin.String?
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFfiOverviewSideloadResult: FfiConverterRustBuffer<FfiOverviewSideloadResult> {
+    override fun read(buf: ByteBuffer): FfiOverviewSideloadResult {
+        return FfiOverviewSideloadResult(
+            FfiConverterBoolean.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterOptionalString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: FfiOverviewSideloadResult) = (
+            FfiConverterBoolean.allocationSize(value.`ok`) +
+            FfiConverterUInt.allocationSize(value.`installed`) +
+            FfiConverterOptionalString.allocationSize(value.`error`)
+    )
+
+    override fun write(value: FfiOverviewSideloadResult, buf: ByteBuffer) {
+            FfiConverterBoolean.write(value.`ok`, buf)
+            FfiConverterUInt.write(value.`installed`, buf)
+            FfiConverterOptionalString.write(value.`error`, buf)
     }
 }
 
@@ -14210,6 +14260,22 @@ public object FfiConverterSequenceSequenceOptionalString: FfiConverterRustBuffer
         
         FfiConverterString.lower(`naviOrigin`),
         FfiConverterOptionalString.lower(`dataDir`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * Debug/trial: copy `NaviOverview-*.mwm` from [trial_dir] into the active release.
+         * Debuggable builds only on the Android side; this FFI itself is always available.
+         */ fun `mwmSideloadOverviews`(`dataDir`: kotlin.String, `trialDir`: kotlin.String): FfiOverviewSideloadResult {
+            return FfiConverterTypeFfiOverviewSideloadResult.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_navi_fn_func_mwm_sideload_overviews(
+    
+        
+        FfiConverterString.lower(`dataDir`),
+        FfiConverterString.lower(`trialDir`),_status)
 }
     )
     }

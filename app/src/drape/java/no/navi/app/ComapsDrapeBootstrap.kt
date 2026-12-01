@@ -40,6 +40,7 @@ object ComapsDrapeBootstrap : ComapsDrape.Backend {
     private var organicMaps: OrganicMaps? = null
     private var controller: MapController? = null
     private var mapView: MapView? = null
+    private var appContext: Context? = null
 
     private val noopProviders =
         object : LocationProviderFactory {
@@ -64,6 +65,7 @@ object ComapsDrapeBootstrap : ComapsDrape.Backend {
         if (Looper.myLooper() != Looper.getMainLooper()) return "drape init must run on the main thread"
         val root = MwmDataDir.mwmRoot(context)
         if (!File(root, "World.mwm").isFile) return "World.mwm missing under ${root.absolutePath}"
+        appContext = context.applicationContext
         return try {
             val pm = context.packageManager
             val info = pm.getPackageInfo(context.packageName, 0)
@@ -135,9 +137,12 @@ object ComapsDrapeBootstrap : ComapsDrape.Backend {
                         // Pre-installed leaves live under {writable}/{countriesListVer}/;
                         // Framework init only auto-registers World/WorldCoasts. Scan now
                         // so cities/streets/rivers draw without waiting for a new download.
+                        scrubLegacyOverviewLeaves()
                         runCatching { NaviDrape.nativeRegisterMaps() }
-                            .onSuccess { Log.i(TAG, "registerMaps after rendering init") }
-                            .onFailure { Log.w(TAG, "registerMaps after rendering init failed", it) }
+                            .onSuccess {
+                                Log.i(TAG, "registerMaps after rendering init")
+                                registerOverviews()
+                            }.onFailure { Log.w(TAG, "registerMaps after rendering init failed", it) }
                     }
                 },
                 { Log.w(TAG, "drape reports unsupported graphics (no GLES3 / Vulkan)") },
@@ -237,11 +242,32 @@ object ComapsDrapeBootstrap : ComapsDrape.Backend {
 
     override fun registerMaps() {
         if (!Map.isEngineCreated()) return
+        // Drop legacy leaves/NaviOverview-* before Storage rescans.
+        scrubLegacyOverviewLeaves()
         // Incremental AddLocalMaps cannot replace a country file already
         // registered from an older version directory (VersionAlreadyExists).
         // A full rescan is what makes newly downloaded leaves visible.
         runCatching { NaviDrape.nativeReloadMaps() }
             .onFailure { Log.w(TAG, "reload maps failed: ${it.message}") }
+        // Overviews live under releases/{ver}/overviews/ (not leaves/) so Storage
+        // never lists them; register via Framework::RegisterMap only.
+        registerOverviews()
+    }
+
+    private fun scrubLegacyOverviewLeaves() {
+        val ctx = appContext ?: return
+        runCatching { OverviewSideload.scrubLegacyOverviewLeaves(ctx) }
+            .onFailure { Log.w(TAG, "overview leaf scrub failed: ${it.message}") }
+    }
+
+    private fun registerOverviews() {
+        val ctx = appContext ?: return
+        val dir = OverviewSideload.overviewsDir(ctx) ?: return
+        if (!dir.isDirectory) return
+        runCatching {
+            val n = NaviDrape.nativeRegisterOverviews(dir.absolutePath)
+            if (n > 0) Log.i(TAG, "registered $n overview MWMs from ${dir.absolutePath}")
+        }.onFailure { Log.w(TAG, "register overviews failed: ${it.message}") }
     }
 
     override fun deregisterMap(leafId: String) {

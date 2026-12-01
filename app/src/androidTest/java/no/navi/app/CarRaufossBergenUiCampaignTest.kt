@@ -15,7 +15,6 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
-import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.LargeTest
 import androidx.test.platform.app.InstrumentationRegistry
@@ -30,46 +29,12 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
-import org.junit.rules.TestRule
 import org.junit.rules.TestWatcher
 import org.junit.runner.Description
 import org.junit.runner.RunWith
-import org.junit.runners.model.Statement
 import java.io.File
 import java.util.Locale
 import java.util.concurrent.TimeUnit
-
-/**
- * Launches [MainActivity] for the campaign and never calls
- * [ActivityScenario.close], so the process stays in the foreground after the
- * test (required: do not close the app).
- */
-class LaunchMainActivityKeepAliveRule : TestRule {
-    private var scenarioField: ActivityScenario<MainActivity>? = null
-    val scenario: ActivityScenario<MainActivity>
-        get() = scenarioField ?: error("MainActivity scenario not launched")
-
-    fun requireActivity(): MainActivity {
-        lateinit var act: MainActivity
-        scenario.onActivity { act = it }
-        return act
-    }
-
-    override fun apply(
-        base: Statement,
-        description: Description,
-    ): Statement =
-        object : Statement() {
-            override fun evaluate() {
-                scenarioField = ActivityScenario.launch(MainActivity::class.java)
-                try {
-                    base.evaluate()
-                } finally {
-                    // Leave MainActivity running — do not scenario.close().
-                }
-            }
-        }
-}
 
 /**
  * Raufoss → Bergen busstasjon Car UI campaign (instrumentation driver).

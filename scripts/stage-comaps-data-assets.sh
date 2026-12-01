@@ -79,5 +79,19 @@ for src in "$SRC/data"/drules_proto*.bin; do
 done
 shopt -u nullglob
 
+# Navi overview-isoline style overlay (patch 0015): replace default light/dark
+# bins after staging so APK assets match MapCSS without regenerating all styles.
+DRULES_OVERVIEW="${ROOT}/patches/comaps/drules-overview"
+if [[ -d "$DRULES_OVERVIEW" ]]; then
+  for f in drules_proto_default_light.bin drules_proto_default_dark.bin; do
+    if [[ -f "$DRULES_OVERVIEW/$f" ]]; then
+      cp -f "$DRULES_OVERVIEW/$f" "$OUT/$f"
+      cp -f "$DRULES_OVERVIEW/$f" "$SRC/data/$f"
+      sz=$(stat -c%s "$OUT/$f")
+      printf 'OVERLAY\t%s\t%s\n' "$f" "$sz" | tee -a "$MANIFEST"
+    fi
+  done
+fi
+
 printf 'TOTAL_BYTES\t%s\n' "$total" | tee -a "$MANIFEST"
 echo "Staged CoMaps data assets under $OUT ($total bytes)"
