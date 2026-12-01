@@ -1,5 +1,6 @@
 //! On-device MWM + sidecar directory layout.
 
+use std::fs;
 use std::path::{Path, PathBuf};
 
 /// Root directory name under the app `data_dir`.
@@ -118,6 +119,32 @@ pub fn overview_leaf_link_path(release_or_staging: &Path, region_id: &str) -> Pa
         .join(format!("{}.mwm", overview_country_id(region_id)))
 }
 
+/// One-time / startup scrub: delete any `NaviOverview-*.mwm` files or hardlinks
+/// left under `releases/{active}/leaves/` by older builds. Returns how many
+/// paths were removed.
+pub fn scrub_legacy_overview_leaves(data_dir: &Path) -> usize {
+    let Ok(Some(active)) = super::release::read_active_version(data_dir) else {
+        return 0;
+    };
+    let leaves = release_dir(data_dir, &active.version).join("leaves");
+    let Ok(rd) = fs::read_dir(&leaves) else {
+        return 0;
+    };
+    let mut n = 0usize;
+    for entry in rd.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if !name.starts_with(OVERVIEW_FILE_PREFIX) || !name.ends_with(".mwm") {
+            continue;
+        }
+        let path = entry.path();
+        if path.is_file() && fs::remove_file(&path).is_ok() {
+            n += 1;
+        }
+    }
+    n
+}
+
 pub fn catalog_snapshot_path(release_or_staging: &Path) -> PathBuf {
     release_or_staging.join("catalog.json")
 }
@@ -178,5 +205,24 @@ mod tests {
             p.world_release_file(),
             PathBuf::from("/data/mwm/world-release.json")
         );
+    }
+
+    #[test]
+    fn scrub_removes_legacy_overview_leaves_only() {
+        use crate::mwm::release::write_active_version;
+        use tempfile::tempdir;
+
+        let dir = tempdir().unwrap();
+        write_active_version(dir.path(), "261105").unwrap();
+        let leaves = release_dir(dir.path(), "261105").join("leaves");
+        fs::create_dir_all(&leaves).unwrap();
+        fs::write(leaves.join("Norway_Hedmark.mwm"), b"leaf").unwrap();
+        fs::write(leaves.join("NaviOverview-Norway_Hedmark.mwm"), b"ov1").unwrap();
+        fs::write(leaves.join("NaviOverview-Norway_Oppland.mwm"), b"ov2").unwrap();
+        assert_eq!(scrub_legacy_overview_leaves(dir.path()), 2);
+        assert!(leaves.join("Norway_Hedmark.mwm").is_file());
+        assert!(!leaves.join("NaviOverview-Norway_Hedmark.mwm").is_file());
+        assert!(!leaves.join("NaviOverview-Norway_Oppland.mwm").is_file());
+        assert_eq!(scrub_legacy_overview_leaves(dir.path()), 0);
     }
 }

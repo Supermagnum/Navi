@@ -137,6 +137,7 @@ object ComapsDrapeBootstrap : ComapsDrape.Backend {
                         // Pre-installed leaves live under {writable}/{countriesListVer}/;
                         // Framework init only auto-registers World/WorldCoasts. Scan now
                         // so cities/streets/rivers draw without waiting for a new download.
+                        scrubLegacyOverviewLeaves()
                         runCatching { NaviDrape.nativeRegisterMaps() }
                             .onSuccess {
                                 Log.i(TAG, "registerMaps after rendering init")
@@ -241,6 +242,8 @@ object ComapsDrapeBootstrap : ComapsDrape.Backend {
 
     override fun registerMaps() {
         if (!Map.isEngineCreated()) return
+        // Drop legacy leaves/NaviOverview-* before Storage rescans.
+        scrubLegacyOverviewLeaves()
         // Incremental AddLocalMaps cannot replace a country file already
         // registered from an older version directory (VersionAlreadyExists).
         // A full rescan is what makes newly downloaded leaves visible.
@@ -249,6 +252,12 @@ object ComapsDrapeBootstrap : ComapsDrape.Backend {
         // Overviews live under releases/{ver}/overviews/ (not leaves/) so Storage
         // never lists them; register via Framework::RegisterMap only.
         registerOverviews()
+    }
+
+    private fun scrubLegacyOverviewLeaves() {
+        val ctx = appContext ?: return
+        runCatching { OverviewSideload.scrubLegacyOverviewLeaves(ctx) }
+            .onFailure { Log.w(TAG, "overview leaf scrub failed: ${it.message}") }
     }
 
     private fun registerOverviews() {

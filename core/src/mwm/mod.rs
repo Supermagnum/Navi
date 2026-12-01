@@ -114,9 +114,10 @@ pub use sidecar::{
 pub use storage::{
     active_path, attribution_json_path, attribution_md_path, catalog_snapshot_path,
     is_overview_country_id, leaf_mwm_path, leaf_sidecar_path, overview_country_id,
-    overview_leaf_link_path, overview_meta_path, overview_mwm_path, release_dir, staging_dir,
-    world_coasts_mwm_path, world_mwm_path, world_release_path, MwmPaths, ACTIVE_FILE, MWM_ROOT,
-    OVERVIEW_FILE_PREFIX, WORLD_COASTS_MWM_FILE, WORLD_MWM_FILE, WORLD_RELEASE_FILE,
+    overview_leaf_link_path, overview_meta_path, overview_mwm_path, release_dir,
+    scrub_legacy_overview_leaves, staging_dir, world_coasts_mwm_path, world_mwm_path,
+    world_release_path, MwmPaths, ACTIVE_FILE, MWM_ROOT, OVERVIEW_FILE_PREFIX,
+    WORLD_COASTS_MWM_FILE, WORLD_MWM_FILE, WORLD_RELEASE_FILE,
 };
 pub use vehicle_route_guard::{
     find_route_vehicle_violation, parse_vehicle_segments_json, vehicle_vs_record, RouteSegmentRef,

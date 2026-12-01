@@ -1,0 +1,304 @@
+From: Navi
+Subject: [PATCH] navi: overview multi-world unit tests and helpers
+
+Extract SelectMwmsForIntervals / FindWorldInfo / ShouldDrawIsoline and
+cover them with indexer_tests (two WORLD + COASTS, World-only FindWorld,
+NaviOverview isolines exemption with contours off).
+
+---
+--- /dev/null
++++ b/libs/indexer/mwm_interval_selection.hpp
+@@ -0,0 +1,36 @@
++#pragma once
++
++#include "indexer/mwm_set.hpp"
++
++#include "geometry/rect2d.hpp"
++
++#include <memory>
++#include <vector>
++
++namespace indexer
++{
++/// Split MWMs that intersect |rect| at |scale| into country / coasts / world buckets.
++/// Navi: every WORLD-type MWM is collected (official World + NaviOverview-*);
++/// COASTS keeps a single slot (last wins), matching stock CoMaps.
++inline void SelectMwmsForIntervals(std::vector<std::shared_ptr<MwmInfo>> const & mwms, m2::RectD const & rect,
++                                   int scale, std::vector<std::shared_ptr<MwmInfo>> & countries,
++                                   std::shared_ptr<MwmInfo> & coasts, std::vector<std::shared_ptr<MwmInfo>> & worlds)
++{
++  countries.clear();
++  worlds.clear();
++  coasts.reset();
++
++  for (auto const & info : mwms)
++  {
++    if (info->m_minScale <= scale && scale <= info->m_maxScale && rect.IsIntersect(info->m_bordersRect))
++    {
++      switch (info->GetType())
++      {
++      case MwmInfo::COUNTRY: countries.push_back(info); break;
++      case MwmInfo::COASTS: coasts = info; break;
++      case MwmInfo::WORLD: worlds.push_back(info); break;
++      }
++    }
++  }
++}
++}  // namespace indexer
+--- /dev/null
++++ b/libs/indexer/overview_isolines.hpp
+@@ -0,0 +1,17 @@
++#pragma once
++
++#include <string_view>
++
++namespace indexer
++{
++/// Whether an isoline feature should still be drawn when the contours toggle is off.
++/// NaviOverview-* isolines are part of the base overview map; leaf isolines respect the toggle.
++inline bool ShouldDrawIsoline(bool isolinesEnabled, bool isIsoline, std::string_view mwmName)
++{
++  if (!isIsoline)
++    return true;
++  if (isolinesEnabled)
++    return true;
++  return mwmName.starts_with("NaviOverview-");
++}
++}  // namespace indexer
+--- a/libs/indexer/data_source.cpp
++++ b/libs/indexer/data_source.cpp
+@@ -1,5 +1,6 @@
+ #include "indexer/data_source.hpp"
+ 
++#include "indexer/mwm_interval_selection.hpp"
+ #include "indexer/scale_index.hpp"
+ #include "indexer/unique_index.hpp"
+ 
+@@ -219,28 +220,21 @@
+ 
+   // Navi: draw every World-type MWM in range (official World + NaviOverview-*).
+   // Keep a single COASTS slot (last wins), matching stock CoMaps.
+-  MwmId coastsID;
+-  std::vector<MwmId> worldIDs;
+-
+-  for (auto const & info : mwms)
+-  {
+-    if (info->m_minScale <= scale && scale <= info->m_maxScale && rect.IsIntersect(info->m_bordersRect))
+-    {
+-      MwmId const mwmId(info);
+-      switch (info->GetType())
+-      {
+-      case MwmInfo::COUNTRY: fn(GetMwmHandleById(mwmId), cov, scale); break;
+-      case MwmInfo::COASTS: coastsID = mwmId; break;
+-      case MwmInfo::WORLD: worldIDs.push_back(mwmId); break;
+-      }
+-    }
+-  }
++  std::vector<std::shared_ptr<MwmInfo>> countries;
++  std::shared_ptr<MwmInfo> coasts;
++  std::vector<std::shared_ptr<MwmInfo>> worlds;
++  indexer::SelectMwmsForIntervals(mwms, rect, scale, countries, coasts, worlds);
+ 
+-  if (coastsID.IsAlive())
+-    fn(GetMwmHandleById(coastsID), cov, scale);
++  for (auto const & info : countries)
++    fn(GetMwmHandleById(MwmId(info)), cov, scale);
+ 
+-  for (auto const & worldId : worldIDs)
+-    fn(GetMwmHandleById(worldId), cov, scale);
++  if (coasts)
++    fn(GetMwmHandleById(MwmId(coasts)), cov, scale);
++
++  for (auto const & info : worlds)
++    fn(GetMwmHandleById(MwmId(info)), cov, scale);
+ }
+ 
+ void DataSource::ForEachFeatureIDInRect(FeatureIdCallback const & f, m2::RectD const & rect, int scale,
+--- a/libs/indexer/utils.hpp
++++ b/libs/indexer/utils.hpp
+@@ -9,6 +9,8 @@
+ 
+ namespace indexer
+ {
++/// Official World.mwm info only (never NaviOverview-* WORLD-type MWMs).
++std::shared_ptr<MwmInfo> FindWorldInfo(std::vector<std::shared_ptr<MwmInfo>> const & infos);
+ MwmSet::MwmHandle FindWorld(DataSource const & dataSource, std::vector<std::shared_ptr<MwmInfo>> const & infos);
+ MwmSet::MwmHandle FindWorld(DataSource const & dataSource);
+ }  // namespace indexer
+--- a/libs/indexer/utils.cpp
++++ b/libs/indexer/utils.cpp
+@@ -8,22 +8,28 @@
+ namespace indexer
+ {
+ using namespace std;
+ 
+-MwmSet::MwmHandle FindWorld(DataSource const & dataSource, vector<shared_ptr<MwmInfo>> const & infos)
++shared_ptr<MwmInfo> FindWorldInfo(vector<shared_ptr<MwmInfo>> const & infos)
+ {
+   // Navi: only the canonical World.mwm. NaviOverview-* files are also typed
+   // WORLD (scale 0..GetUpperWorldScale) but have no search index and must not
+   // feed search/routing - never fall back to them.
+-  MwmSet::MwmHandle handle;
+   for (auto const & info : infos)
+   {
+     if (info->GetType() != MwmInfo::WORLD)
+       continue;
+     if (info->GetCountryName() != WORLD_FILE_NAME)
+       continue;
+-    handle = dataSource.GetMwmHandleById(MwmSet::MwmId(info));
+-    break;
++    return info;
+   }
+-  return handle;
++  return {};
++}
++
++MwmSet::MwmHandle FindWorld(DataSource const & dataSource, vector<shared_ptr<MwmInfo>> const & infos)
++{
++  auto const info = FindWorldInfo(infos);
++  if (!info)
++    return {};
++  return dataSource.GetMwmHandleById(MwmSet::MwmId(info));
+ }
+ 
+ MwmSet::MwmHandle FindWorld(DataSource const & dataSource)
+--- a/libs/drape_frontend/rule_drawer.cpp
++++ b/libs/drape_frontend/rule_drawer.cpp
+@@ -15,6 +15,7 @@
+ #include "indexer/feature_decl.hpp"
+ #include "indexer/feature_meta.hpp"
+ #include "indexer/ftypes_matcher.hpp"
++#include "indexer/overview_isolines.hpp"
+ #include "indexer/mwm_set.hpp"
+ #include "indexer/scales.hpp"
+ 
+@@ -42,6 +43,7 @@
+ 
+ #include <array>
+ #include <functional>
++#include <string>
+ #include <vector>
+ 
+ namespace df
+@@ -424,11 +426,10 @@
+   // Navi: overview isolines in NaviOverview-* are part of the base map and ignore
+   // the contour-lines toggle (leaf isolines still respect IsolinesEnabled).
+   bool const isIsoline = ftypes::IsIsolineChecker::Instance()(types);
+-  bool const overviewIsoline =
+-      isIsoline && f.GetID().IsValid() && f.GetID().GetMwmName().starts_with("NaviOverview-");
+-  if ((!m_context->IsolinesEnabled() && isIsoline && !overviewIsoline) ||
++  std::string const mwmName = f.GetID().IsValid() ? f.GetID().GetMwmName() : std::string{};
++  if (!indexer::ShouldDrawIsoline(m_context->IsolinesEnabled(), isIsoline, mwmName) ||
+       (!m_context->Is3dBuildingsEnabled() && ftypes::IsBuildingPartChecker::Instance()(types) &&
+        !ftypes::IsBuildingChecker::Instance()(types)))
+     return;
+--- a/libs/indexer/CMakeLists.txt
++++ b/libs/indexer/CMakeLists.txt
+@@ -109,8 +109,10 @@
+   map_style_reader.hpp
+   metadata_serdes.cpp
+   metadata_serdes.hpp
+   mwm_set.cpp
++  mwm_interval_selection.hpp
+   mwm_set.hpp
++  overview_isolines.hpp
+   osm_element.cpp
+   osm_element.hpp
+   postcodes_matcher.cpp  # it's in indexer EditableMapObject depends on postcodes_matcher
+--- a/libs/indexer/indexer_tests/CMakeLists.txt
++++ b/libs/indexer/indexer_tests/CMakeLists.txt
+@@ -27,6 +27,7 @@
+   interval_index_test.cpp
+   metadata_serdes_tests.cpp
+   mwm_set_test.cpp
++  navi_overview_world_test.cpp
+   postcodes_matcher_tests.cpp
+   rank_table_test.cpp
+--- /dev/null
++++ b/libs/indexer/indexer_tests/navi_overview_world_test.cpp
+@@ -0,0 +1,85 @@
++#include "testing/testing.hpp"
++
++#include "indexer/mwm_interval_selection.hpp"
++#include "indexer/mwm_set.hpp"
++#include "indexer/overview_isolines.hpp"
++#include "indexer/scales.hpp"
++#include "indexer/utils.hpp"
++
++#include "platform/local_country_file.hpp"
++
++#include "defines.hpp"
++
++#include <memory>
++#include <string>
++#include <vector>
++
++namespace navi_overview_world_test
++{
++class FakeMwmInfo : public MwmInfo
++{
++public:
++  FakeMwmInfo(std::string const & name, uint8_t minScale, uint8_t maxScale, m2::RectD const & rect)
++  {
++    m_file = platform::LocalCountryFile::MakeForTesting(name);
++    m_minScale = minScale;
++    m_maxScale = maxScale;
++    m_bordersRect = rect;
++    SetStatus(STATUS_REGISTERED);
++  }
++};
++
++UNIT_TEST(NaviOverview_SelectMwmsForIntervals_TwoWorldsAndCoasts)
++{
++  m2::RectD const rect(0, 0, 10, 10);
++  auto world = std::make_shared<FakeMwmInfo>(WORLD_FILE_NAME, 0 /* min */, scales::GetUpperWorldScale(), rect);
++  auto overview =
++      std::make_shared<FakeMwmInfo>("NaviOverview-Norway_Oppland", 0 /* min */, scales::GetUpperWorldScale(), rect);
++  auto coasts =
++      std::make_shared<FakeMwmInfo>(WORLD_COASTS_FILE_NAME, 0 /* min */, scales::GetUpperScale(), rect);
++  auto country = std::make_shared<FakeMwmInfo>("Norway_Oppland", scales::GetUpperCountryScale(),
++                                               scales::GetUpperScale(), rect);
++
++  TEST_EQUAL(world->GetType(), MwmInfo::WORLD, ());
++  TEST_EQUAL(overview->GetType(), MwmInfo::WORLD, ());
++  TEST_EQUAL(coasts->GetType(), MwmInfo::COASTS, ());
++  TEST_EQUAL(country->GetType(), MwmInfo::COUNTRY, ());
++
++  std::vector<std::shared_ptr<MwmInfo>> mwms{world, overview, coasts, country};
++  std::vector<std::shared_ptr<MwmInfo>> countries;
++  std::shared_ptr<MwmInfo> selectedCoasts;
++  std::vector<std::shared_ptr<MwmInfo>> worlds;
++  indexer::SelectMwmsForIntervals(mwms, rect, 8 /* scale */, countries, selectedCoasts, worlds);
++
++  TEST_EQUAL(worlds.size(), 2, ());
++  TEST_EQUAL(worlds[0]->GetCountryName(), WORLD_FILE_NAME, ());
++  TEST_EQUAL(worlds[1]->GetCountryName(), "NaviOverview-Norway_Oppland", ());
++  TEST(selectedCoasts, ());
++  TEST_EQUAL(selectedCoasts->GetCountryName(), WORLD_COASTS_FILE_NAME, ());
++  // Country MWMs are out of range at world scale 8.
++  TEST(countries.empty(), ());
++}
++
++UNIT_TEST(NaviOverview_FindWorldInfo_OfficialWorldOnly)
++{
++  m2::RectD const rect(0, 0, 1, 1);
++  auto overview =
++      std::make_shared<FakeMwmInfo>("NaviOverview-Norway_Oppland", 0, scales::GetUpperWorldScale(), rect);
++  auto world = std::make_shared<FakeMwmInfo>(WORLD_FILE_NAME, 0, scales::GetUpperWorldScale(), rect);
++
++  // Overview listed first must not win.
++  auto info = indexer::FindWorldInfo({overview, world});
++  TEST(info, ());
++  TEST_EQUAL(info->GetCountryName(), WORLD_FILE_NAME, ());
++
++  TEST(!indexer::FindWorldInfo({overview}), ());
++}
++
++UNIT_TEST(NaviOverview_IsolinesExemption_ContoursOff)
++{
++  TEST(indexer::ShouldDrawIsoline(false /* isolinesEnabled */, true /* isIsoline */, "NaviOverview-Norway_Oppland"), ());
++  TEST(!indexer::ShouldDrawIsoline(false, true, "Norway_Oppland"), ());
++  TEST(indexer::ShouldDrawIsoline(true, true, "Norway_Oppland"), ());
++  TEST(indexer::ShouldDrawIsoline(false, false /* not isoline */, "Norway_Oppland"), ());
++}
++}  // namespace navi_overview_world_test

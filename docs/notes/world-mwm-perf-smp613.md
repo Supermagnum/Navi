@@ -13,3 +13,6 @@ UI frame times; includes intent-driven camera animation).
 Reading: loading eight overview MWMs did not regress p50/p90 vs the same
 pan/zoom script without them on this pass. Absolute ms are inflated by animated
 `am start` camera moves; treat as relative A/B, not steady-state drape FPS.
+
+Note: baseline jank at z7–z9 is already ~50% **without** overviews. Track that
+as a separate issue; it is not introduced by NaviOverview.

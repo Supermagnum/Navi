@@ -42,8 +42,9 @@ World-name or section-gated), **n/a** (not about MWM World type).
 | Location | Status | Notes |
 |----------|--------|-------|
 | `Storage::IsWorldCountryID` | safe as is | `starts_with("World")` — overviews do not match |
-| `Storage::RegisterLocalFile` / `GetParentIdFor` (0017) | fixed | Soft-fail for fake / absent ids (safety net) |
+| Legacy `leaves/NaviOverview-*` scrub | fixed | Startup deletes hardlinks before Storage rescan (0017 dropped) |
 | Overview registration (0019) | fixed | `Framework::RegisterMap` only; no Storage |
+| Multi-world helpers + gtests (0020) | fixed | `SelectMwmsForIntervals` / `FindWorldInfo` / `ShouldDrawIsoline` |
 | `local_country_file_utils` World at root | n/a | Official World / WorldCoasts layout only |
 | `GetMwmsByRect` / countries.txt | safe as is | Overviews not listed as leaves |
 

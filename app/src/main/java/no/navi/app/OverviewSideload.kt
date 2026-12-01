@@ -68,14 +68,38 @@ object OverviewSideload {
     /** Absolute path of the active release overviews directory, or null. */
     fun overviewsDir(context: Context): File? {
         val root = MwmDataDir.mwmRoot(context)
-        val version =
-            runCatching {
-                JSONObject(File(root, "active.json").readText())
-                    .optString("version")
-                    .trim()
-                    .ifEmpty { null }
-            }.getOrNull() ?: return null
+        val version = activeVersion(context) ?: return null
         return File(root, "releases/$version/overviews")
+    }
+
+    /**
+     * Startup scrub: remove legacy `NaviOverview-*.mwm` files/hardlinks from
+     * `leaves/` so Storage never sees them. Returns how many were deleted.
+     */
+    fun scrubLegacyOverviewLeaves(context: Context): Int {
+        val root = MwmDataDir.mwmRoot(context)
+        val version = activeVersion(context) ?: return 0
+        val leaves = File(root, "releases/$version/leaves")
+        if (!leaves.isDirectory) return 0
+        var n = 0
+        leaves
+            .listFiles { f -> f.isFile && f.name.startsWith(PREFIX) && f.name.endsWith(".mwm") }
+            .orEmpty()
+            .forEach { f ->
+                if (f.delete()) n++
+            }
+        if (n > 0) Log.i(TAG, "scrubbed $n legacy NaviOverview leaf files under ${leaves.absolutePath}")
+        return n
+    }
+
+    private fun activeVersion(context: Context): String? {
+        val root = MwmDataDir.mwmRoot(context)
+        return runCatching {
+            JSONObject(File(root, "active.json").readText())
+                .optString("version")
+                .trim()
+                .ifEmpty { null }
+        }.getOrNull()
     }
 
     private fun sha256Hex(file: File): String {
