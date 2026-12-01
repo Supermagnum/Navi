@@ -8,7 +8,7 @@ Framework::RegisterMap only after AddLocalMaps.
 ---
 --- a/android/sdk/src/main/cpp/navi/navi_drape.cpp
 +++ b/android/sdk/src/main/cpp/navi/navi_drape.cpp
-@@ -26,6 +26,12 @@
+@@ -26,6 +26,13 @@
  #include "kml/types.hpp"
  
  #include "platform/settings.hpp"
@@ -18,12 +18,11 @@ Framework::RegisterMap only after AddLocalMaps.
 +#include "indexer/mwm_set.hpp"
 +#include "base/logging.hpp"
 +#include "defines.hpp"
-+
 +#include <cstring>
  
  #include <algorithm>
  #include <cmath>
-@@ -189,6 +195,40 @@
+@@ -189,6 +196,40 @@
    g_framework->AddLocalMaps();
  }
  
