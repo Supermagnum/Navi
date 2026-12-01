@@ -16,7 +16,6 @@ import org.junit.runners.MethodSorters
 import uniffi.navi.defaultPackServerBaseUrl
 import uniffi.navi.initNativeLogging
 import uniffi.navi.mwmInstallLeaves
-import uniffi.navi.mwmInstalled
 import uniffi.navi.mwmListRegions
 import uniffi.navi.mwmStorageDeleteOldReleases
 import java.io.File
@@ -48,8 +47,7 @@ class OverviewLiveVersionSwitchE2eInstrumentedTest {
         Log.i(TAG, "wrote ${File(outDir, name).absolutePath}")
     }
 
-    private fun activeVersion(): String =
-        JSONObject(File(mwmRoot, "active.json").readText()).getString("version")
+    private fun activeVersion(): String = JSONObject(File(mwmRoot, "active.json").readText()).getString("version")
 
     private fun liveCatalog(): JSONObject {
         val url = defaultPackServerBaseUrl().trimEnd('/') + "/mwm/current.json"
@@ -153,6 +151,7 @@ class OverviewLiveVersionSwitchE2eInstrumentedTest {
             },
         )
         assertTrue("drape failed: ${NaviMapTestHooks.drapeError}", NaviMapTestHooks.drapeState == "READY")
+
         fun camOk(
             zoom: Double,
             zoomSlop: Double,
@@ -160,6 +159,7 @@ class OverviewLiveVersionSwitchE2eInstrumentedTest {
             kotlin.math.abs(NaviMapTestHooks.lastCameraLat - 61.49) < 0.08 &&
                 kotlin.math.abs(NaviMapTestHooks.lastCameraLon - 8.35) < 0.08 &&
                 kotlin.math.abs(NaviMapTestHooks.lastCameraZoom - zoom) < zoomSlop
+
         fun goTo(
             zoom: Double,
             zoomSlop: Double,

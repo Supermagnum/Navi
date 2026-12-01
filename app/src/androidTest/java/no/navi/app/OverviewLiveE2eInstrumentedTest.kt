@@ -47,6 +47,7 @@ class OverviewLiveE2eInstrumentedTest {
 
     private val h = ComapsPhase6Harness
     private val ctx get() = InstrumentationRegistry.getInstrumentation().targetContext
+
     /** Same app-files root [MwmMapDownloader] / drape use (may be SD). */
     private val dataDir get() = MwmDataDir.resolve(ctx)
     private val mwmRoot get() = MwmDataDir.mwmRoot(ctx)
@@ -217,7 +218,8 @@ class OverviewLiveE2eInstrumentedTest {
     fun c_relaunch_skips_redownload() {
         val dir = overviewsDir()
         val before =
-            dir.listFiles()
+            dir
+                .listFiles()
                 ?.filter { it.name.endsWith(".mwm") }
                 ?.associate { it.name to (it.length() to it.lastModified()) }
                 .orEmpty()
@@ -231,7 +233,8 @@ class OverviewLiveE2eInstrumentedTest {
         assertTrue("expected no new leaf downloads", res.downloadedLeaves.toInt() == 0)
 
         val after =
-            dir.listFiles()
+            dir
+                .listFiles()
                 ?.filter { it.name.endsWith(".mwm") }
                 ?.associate { it.name to (it.length() to it.lastModified()) }
                 .orEmpty()
@@ -245,7 +248,8 @@ class OverviewLiveE2eInstrumentedTest {
         // Emit explicit skip lines for the report (native NaviOverview target may be
         // filtered on release builds; mtime + downloadedLeaves=0 is the hard proof).
         val contentIds =
-            dir.listFiles()
+            dir
+                .listFiles()
                 ?.filter { it.name.endsWith(".meta.json") }
                 ?.map { JSONObject(it.readText()).optString("content_id") }
                 ?.distinct()
@@ -319,7 +323,12 @@ class OverviewLiveE2eInstrumentedTest {
         NaviMapTestHooks.followGps = false
         NaviMapTestHooks.hideUiChrome = true
 
-        data class Shot(val name: String, val lat: Double, val lon: Double, val zoom: Double)
+        data class Shot(
+            val name: String,
+            val lat: Double,
+            val lon: Double,
+            val zoom: Double,
+        )
         val shots =
             listOf(
                 Shot("gjendebu_z7", 61.49, 8.35, 7.0),
@@ -332,6 +341,7 @@ class OverviewLiveE2eInstrumentedTest {
         for (shot in shots) {
             NaviMapTestHooks.disableGpsFollow = true
             NaviMapTestHooks.followGps = false
+
             // CoMaps zoom animation often settles ~0.5–1.0 off the requested
             // continuous zoom (seen 6.65 and 7.91 for a request of 7.0).
             fun camOk(): Boolean =
@@ -339,24 +349,26 @@ class OverviewLiveE2eInstrumentedTest {
                     kotlin.math.abs(NaviMapTestHooks.lastCameraLon - shot.lon) < 0.05 &&
                     kotlin.math.abs(NaviMapTestHooks.lastCameraZoom - shot.zoom) < 1.2
             NaviMapTestHooks.pendingCamera = Triple(shot.lat, shot.lon, shot.zoom)
-            var ok = h.waitFor(60_000, 400) {
-                NaviMapTestHooks.disableGpsFollow = true
-                NaviMapTestHooks.followGps = false
-                if (!camOk()) {
-                    NaviMapTestHooks.pendingCamera = Triple(shot.lat, shot.lon, shot.zoom)
+            var ok =
+                h.waitFor(60_000, 400) {
+                    NaviMapTestHooks.disableGpsFollow = true
+                    NaviMapTestHooks.followGps = false
+                    if (!camOk()) {
+                        NaviMapTestHooks.pendingCamera = Triple(shot.lat, shot.lon, shot.zoom)
+                    }
+                    camOk()
                 }
-                camOk()
-            }
             if (!ok) {
                 h.shell(
                     "am start -n no.navi.app.releasetest/no.navi.app.MainActivity " +
                         "--ed navi_camera_lat ${shot.lat} --ed navi_camera_lon ${shot.lon} " +
                         "--ed navi_camera_zoom ${shot.zoom}",
                 )
-                ok = h.waitFor(45_000, 400) {
-                    NaviMapTestHooks.disableGpsFollow = true
-                    camOk()
-                }
+                ok =
+                    h.waitFor(45_000, 400) {
+                        NaviMapTestHooks.disableGpsFollow = true
+                        camOk()
+                    }
             }
             assertTrue(
                 "camera ${shot.name} z=${NaviMapTestHooks.lastCameraZoom} " +
@@ -443,7 +455,8 @@ class OverviewLiveE2eInstrumentedTest {
         val dir = overviewsDir()
         assertTrue(File(dir, "NaviOverview-Sweden_Bergslagen.mwm").isFile)
         val norwayBefore =
-            dir.list()
+            dir
+                .list()
                 ?.filter { it.startsWith("NaviOverview-Norway_") && it.endsWith(".mwm") }
                 .orEmpty()
         assertTrue("expected Norway overviews before delete", norwayBefore.isNotEmpty())
@@ -459,7 +472,8 @@ class OverviewLiveE2eInstrumentedTest {
         ComapsSessionBootstrap.ensureOpen(ctx, force = true)
 
         val norwayAfterBergslagenOnly =
-            dir.list()
+            dir
+                .list()
                 ?.filter { it.startsWith("NaviOverview-Norway_") && it.endsWith(".mwm") }
                 .orEmpty()
         assertTrue(
@@ -471,7 +485,8 @@ class OverviewLiveE2eInstrumentedTest {
         assertTrue("delete Bergslagen: $berg", berg.optBoolean("ok"))
         ComapsSessionBootstrap.ensureOpen(ctx, force = true)
         val norwayAfterAll =
-            dir.list()
+            dir
+                .list()
                 ?.filter { it.startsWith("NaviOverview-Norway_") && it.endsWith(".mwm") }
                 .orEmpty()
         assertTrue(

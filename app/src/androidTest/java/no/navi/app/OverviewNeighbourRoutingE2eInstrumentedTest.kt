@@ -50,8 +50,7 @@ class OverviewNeighbourRoutingE2eInstrumentedTest {
         Log.i(TAG, "wrote ${File(outDir, name).absolutePath}")
     }
 
-    private fun activeVersion(): String =
-        JSONObject(File(mwmRoot, "active.json").readText()).getString("version")
+    private fun activeVersion(): String = JSONObject(File(mwmRoot, "active.json").readText()).getString("version")
 
     private fun overviewsDir(): File = File(mwmRoot, "releases/${activeVersion()}/overviews")
 
@@ -91,8 +90,7 @@ class OverviewNeighbourRoutingE2eInstrumentedTest {
             ?.sorted()
             .orEmpty()
 
-    private fun neighbourOverviewRegions(installed: Set<String>): List<String> =
-        overviewRegions().filter { it !in installed }
+    private fun neighbourOverviewRegions(installed: Set<String>): List<String> = overviewRegions().filter { it !in installed }
 
     private fun overviewBytes(regions: Collection<String>): Long {
         val dir = overviewsDir()
@@ -128,6 +126,7 @@ class OverviewNeighbourRoutingE2eInstrumentedTest {
             },
         )
         assertTrue("drape failed: ${NaviMapTestHooks.drapeError}", NaviMapTestHooks.drapeState == "READY")
+
         fun camOk(): Boolean =
             kotlin.math.abs(NaviMapTestHooks.lastCameraLat - 61.49) < 0.08 &&
                 kotlin.math.abs(NaviMapTestHooks.lastCameraLon - 8.35) < 0.08 &&
@@ -213,13 +212,11 @@ class OverviewNeighbourRoutingE2eInstrumentedTest {
                     "intended",
                     "For each installed leaf, also fetch overviews of catalog regions whose " +
                         "packed_polygons limit rect intersects the leaf rect expanded by 150 km.",
-                )
-                .put(
+                ).put(
                     "actual_code_path",
                     "core/src/mwm/overview_neighbours.rs + sync_overviews_for_installed; " +
                         "reads mwm/packed_polygons.bin INFO rects; NAVI_OVERVIEW_NEIGHBOUR_BUFFER_KM default 150.",
-                )
-                .put("geographic_expansion", true)
+                ).put("geographic_expansion", true)
                 .put("buffer_km_default", 150)
 
         val report =

@@ -3,7 +3,6 @@ package no.navi.app
 import android.util.Log
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
-import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -43,16 +42,21 @@ class OverviewNewverE2eInstrumentedTest {
         Log.i(TAG, "wrote ${File(outDir, name).absolutePath}")
     }
 
-    private fun activeVersion(): String =
-        JSONObject(File(mwmRoot, "active.json").readText()).getString("version")
+    private fun activeVersion(): String = JSONObject(File(mwmRoot, "active.json").readText()).getString("version")
 
-    private fun overviewMeta(version: String, region: String): JSONObject? {
+    private fun overviewMeta(
+        version: String,
+        region: String,
+    ): JSONObject? {
         val f = File(mwmRoot, "releases/$version/overviews/NaviOverview-$region.meta.json")
         if (!f.isFile) return null
         return JSONObject(f.readText())
     }
 
-    private fun overviewInode(version: String, region: String): String {
+    private fun overviewInode(
+        version: String,
+        region: String,
+    ): String {
         val path = File(mwmRoot, "releases/$version/overviews/NaviOverview-$region.mwm")
         if (!path.isFile) return ""
         return runCatching {
@@ -63,8 +67,7 @@ class OverviewNewverE2eInstrumentedTest {
         }.getOrDefault("")
     }
 
-    private fun norwayLeaves(): List<String> =
-        mwmInstalled(dataDir.absolutePath).leafIds.filter { it.startsWith("Norway_") }
+    private fun norwayLeaves(): List<String> = mwmInstalled(dataDir.absolutePath).leafIds.filter { it.startsWith("Norway_") }
 
     /** Result of staging [dstVer] from [srcVer]: hardlink preferred, byte-copy fallback. */
     private data class LinkTreeStats(
@@ -84,6 +87,7 @@ class OverviewNewverE2eInstrumentedTest {
         }
         var hardlinked = 0
         var copied = 0
+
         // Android/toybox often lacks `cp -al`. Walk in Kotlin and hardlink/copy files.
         fun linkTree(
             from: File,
@@ -190,9 +194,10 @@ class OverviewNewverE2eInstrumentedTest {
         val origin = defaultPackServerBaseUrl()
         assertTrue("origin should be proxy: $origin", origin.contains("127.0.0.1:18080"))
 
-        val leaves = norwayLeaves().ifEmpty {
-            mwmInstalled(dataDir.absolutePath).leafIds.filter { !it.startsWith("World") }
-        }
+        val leaves =
+            norwayLeaves().ifEmpty {
+                mwmInstalled(dataDir.absolutePath).leafIds.filter { !it.startsWith("World") }
+            }
         val res = mwmInstallLeaves(dataDir.absolutePath, origin, leaves)
         val mtimeAfterInstall = overviewPathNew.lastModified()
         val sizeAfterInstall = overviewPathNew.length()

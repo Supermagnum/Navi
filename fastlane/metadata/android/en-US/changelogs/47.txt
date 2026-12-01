@@ -1,0 +1,1 @@
+Coarse offline overview maps for Scandinavia at mid zoom, including nearby border context without downloading neighbour regions. Unchanged overview data is kept across map updates without re-downloading.

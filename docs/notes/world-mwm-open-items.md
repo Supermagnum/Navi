@@ -8,12 +8,12 @@
 | NEWVER | New CoMaps release: overviews moved / content_id reuse; old release cleanup | **Resolved** (2026-12-01) — simulated + live 261115→261122 |
 | BAKE | Server weekly bake keeps `overviews` in `current.json` | **Resolved** (2026-12-01) — live bake carried overviews (`261122`, 35, `prod-scandi-r4`); 2026-12-07 weekly bake is confirmation only |
 | JANK | Baseline z7–z9 gfxinfo jank (~50% in earlier harness) | **Deferred** — animated zoom/camera jank; pursue on a dedicated perf branch if product still wants it |
-| APK | Releasetest APK with 0018–0020 + Framework-only register + leaf scrub | **Resolved** (`versionCode=43`, `0.5.8-beta-releasetest`) |
+| APK | Releasetest APK with 0018–0020 + Framework-only register + leaf scrub | **Resolved** (shipped with `0.5.12-beta` / versionCode 47) |
 | HOST | CoMaps host `indexer_tests --filter=NaviOverview` green after 0020 | **Resolved** (3/3 pass) |
 | RUST | `cargo test -p driver-break-core --lib mwm::` | **Resolved** (107/107; move-reuse test included) |
 | ATEST | Connected Mwm/overview/storage subset on SM-P613 | **Resolved** — neighbour / NEWVER / live version-switch / Phase3+BreakPois clean pass |
 | P3BP | Clean-install Phase3 + BreakPois vs base | **Resolved** (2026-12-01) — tip and base both Pass/Pass |
-| MERGE | Push / PR / merge to `dev` | **Deferred** — draft at `docs/notes/world-mwm-pr.md`; ask before push/open/merge |
+| MERGE | Push / PR / merge to `dev` and `main` | **Resolved** — merge with `0.5.12-beta` (versionCode 47); see `docs/notes/world-mwm-pr.md` |
 
 ## Production same-`content_id` overview path
 
