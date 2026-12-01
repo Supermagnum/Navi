@@ -529,9 +529,13 @@ fn overview_up_to_date(release_or_staging: &Path, ov: &CatalogOverview) -> bool 
     verify_path_sha256(&mwm, Some(ov.bytes), &ov.sha256).is_ok()
 }
 
-/// Prefer hardlinking an identical overview from another release tree under the
-/// same MWM root (same `content_id` + sha256) before hitting the network.
-fn try_hardlink_overview_from_prior(
+/// Reuse an identical overview from another release tree under the same MWM
+/// root (same `content_id` + sha256) before hitting the network.
+///
+/// Prefer `rename`/`move` within the same storage so version upgrades do not
+/// duplicate bytes; fall back to a byte copy only when rename fails (for
+/// example cross-device). Never re-downloads when a matching prior file exists.
+fn try_reuse_overview_from_prior(
     data_dir: &Path,
     release_or_staging: &Path,
     ov: &CatalogOverview,
@@ -565,26 +569,32 @@ fn try_hardlink_overview_from_prior(
             let _ = fs::create_dir_all(parent);
         }
         let _ = fs::remove_file(&dest);
-        if fs::hard_link(&src, &dest).is_err() {
-            // Cross-device or FS without hardlinks: fall back to a byte copy.
-            if fs::copy(&src, &dest).is_err() {
-                continue;
+        let _ = fs::remove_file(&dest_meta);
+        if fs::rename(&src, &dest).is_ok() {
+            if fs::rename(&src_meta, &dest_meta).is_err() {
+                let _ = write_overview_meta(
+                    &dest_meta,
+                    &OverviewMetaOnDisk {
+                        content_id: ov.content_id.clone(),
+                        sha256: ov.sha256.clone(),
+                        bytes: ov.bytes,
+                    },
+                );
+                let _ = fs::remove_file(&src_meta);
             }
             log::info!(
                 target: "NaviOverview",
-                "copied overview region={} content_id={} from {}",
+                "moved overview region={} content_id={} from {}",
                 ov.region,
                 ov.content_id,
                 other.display()
             );
-        } else {
-            log::info!(
-                target: "NaviOverview",
-                "hardlinked overview region={} content_id={} from {}",
-                ov.region,
-                ov.content_id,
-                other.display()
-            );
+            remove_legacy_overview_leaf_link(release_or_staging, &ov.region);
+            return true;
+        }
+        // Cross-device or FS that cannot rename across dirs: byte-copy fallback.
+        if fs::copy(&src, &dest).is_err() {
+            continue;
         }
         let _ = write_overview_meta(
             &dest_meta,
@@ -593,6 +603,13 @@ fn try_hardlink_overview_from_prior(
                 sha256: ov.sha256.clone(),
                 bytes: ov.bytes,
             },
+        );
+        log::info!(
+            target: "NaviOverview",
+            "copied overview region={} content_id={} from {}",
+            ov.region,
+            ov.content_id,
+            other.display()
         );
         remove_legacy_overview_leaf_link(release_or_staging, &ov.region);
         return true;
@@ -620,7 +637,7 @@ fn download_one_overview(
         remove_legacy_overview_leaf_link(release_or_staging, &ov.region);
         return Ok(false);
     }
-    if try_hardlink_overview_from_prior(data_dir, release_or_staging, ov) {
+    if try_reuse_overview_from_prior(data_dir, release_or_staging, ov) {
         return Ok(false);
     }
     let dest = overview_mwm_path(release_or_staging, &ov.region);
@@ -1235,7 +1252,7 @@ mod tests {
     }
 
     #[test]
-    fn hardlink_reuses_same_content_id_across_releases() {
+    fn reuse_moves_same_content_id_across_releases() {
         with_mwm_client_override(Some(true), || {
             let dir = tempdir().unwrap();
             let data = dir.path();
@@ -1244,7 +1261,7 @@ mod tests {
             let ov = CatalogOverview {
                 region: "Norway_Oppland".into(),
                 file: "NaviOverview-Norway_Oppland.mwm".into(),
-                url: "261201/overviews/NaviOverview-Norway_Oppland.mwm".into(),
+                url: "261122/NaviOverview-Norway_Oppland.mwm".into(),
                 bytes: bytes.len() as u64,
                 sha256: sha.clone(),
                 scales: vec![7, 9],
@@ -1262,10 +1279,15 @@ mod tests {
                 },
             )
             .unwrap();
-            let new_rel = super::super::storage::release_dir(data, "261201");
+            let new_rel = super::super::storage::release_dir(data, "261122");
             fs::create_dir_all(new_rel.join("overviews")).unwrap();
-            assert!(try_hardlink_overview_from_prior(data, &new_rel, &ov));
+            assert!(try_reuse_overview_from_prior(data, &new_rel, &ov));
             assert!(overview_up_to_date(&new_rel, &ov));
+            assert!(
+                !overview_mwm_path(&old, &ov.region).is_file(),
+                "same-cid reuse must move (not leave a source copy)"
+            );
+            assert!(!overview_meta_path(&old, &ov.region).is_file());
             // Changing content_id must not reuse the prior file as up-to-date.
             let mut changed = ov.clone();
             changed.content_id = "prod-scandi-r5".into();
