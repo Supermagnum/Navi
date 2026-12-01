@@ -1,20 +1,45 @@
 From: Navi
-Subject: [PATCH] navi: skip CategoriesCache load when MWM has no sdx
+Subject: [PATCH] navi: skip optional MWM sections that overview files omit
 
-NaviOverview-* (and any incomplete World-type MWM) lack a search index.
-CategoriesCache::Load constructed Retrieval unconditionally, which throws
-Reader::OpenException and aborts the process.
+NaviOverview-* (and any incomplete World-type MWM) lack search/routing
+sections. CategoriesCache::Load and DeserializeIndexGraph must not call
+GetReader on missing tags (Reader::OpenException aborts the process).
+Cross-MWM already uses GetSectionStatus / IsExist.
 
 ---
 --- a/libs/search/categories_cache.cpp
 +++ b/libs/search/categories_cache.cpp
-@@ -29,6 +29,9 @@
+@@ -29,6 +29,10 @@
  
  CBV CategoriesCache::Load(MwmContext const & context) const
  {
++  // Incomplete / overview MWMs may omit optional sections (sdx, routing, …).
 +  if (!context.m_value.HasSearchIndex())
 +    return CBV();
 +
    auto const & c = classif();
  
    // Any DFA will do, since we only use requests's m_categories,
+--- a/libs/routing/index_graph_loader.cpp
++++ b/libs/routing/index_graph_loader.cpp
+@@ -281,6 +281,10 @@
+ 
+ void DeserializeIndexGraph(MwmValue const & mwmValue, VehicleType vehicleType, IndexGraph & graph)
+ {
++  // Overview / incomplete MWMs have no routing section — skip cleanly.
++  if (!mwmValue.m_cont.IsExist(ROUTING_FILE_TAG))
++    return;
++
+   FilesContainerR::TReader reader(mwmValue.m_cont.GetReader(ROUTING_FILE_TAG));
+   ReaderSource<FilesContainerR::TReader> src(reader);
+ 
+@@ -312,6 +316,9 @@
+ 
+ uint32_t DeserializeIndexGraphNumRoads(MwmValue const & mwmValue, VehicleType vehicleType)
+ {
++  if (!mwmValue.m_cont.IsExist(ROUTING_FILE_TAG))
++    return 0;
++
+   FilesContainerR::TReader reader(mwmValue.m_cont.GetReader(ROUTING_FILE_TAG));
+   ReaderSource<FilesContainerR::TReader> src(reader);
+   return IndexGraphSerializer::DeserializeNumRoads(src, GetVehicleMask(vehicleType));

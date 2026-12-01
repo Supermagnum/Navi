@@ -13,7 +13,8 @@ use super::install::installed_leaf_ids;
 use super::migrate::{read_state, MigrationStatus};
 use super::release::read_active_version;
 use super::storage::{
-    leaf_mwm_path, leaf_sidecar_path, release_dir, world_coasts_mwm_path, world_mwm_path, MwmPaths,
+    leaf_mwm_path, leaf_sidecar_path, overview_meta_path, overview_mwm_path, release_dir,
+    world_coasts_mwm_path, world_mwm_path, MwmPaths,
 };
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -119,6 +120,10 @@ pub fn storage_summary(data_dir: &Path, catalog: Option<&MwmCatalog>) -> Storage
             let mwm = file_len(&leaf_mwm_path(&release, &id));
             let sc_path = leaf_sidecar_path(&release, &id);
             let sc = file_len(&sc_path);
+            // Fold overview bytes into the leaf total without a separate UI row
+            // (NaviOverview-* must never appear in downloader / disk-usage lists).
+            let overview_bytes = file_len(&overview_mwm_path(&release, &id))
+                + file_len(&overview_meta_path(&release, &id));
             let (gid, gname, lname) = index.get(&id).cloned().unwrap_or_else(|| {
                 (
                     "_other".to_string(),
@@ -129,7 +134,7 @@ pub fn storage_summary(data_dir: &Path, catalog: Option<&MwmCatalog>) -> Storage
             let leaf = StorageLeaf {
                 id,
                 display_name: lname,
-                mwm_bytes: mwm,
+                mwm_bytes: mwm + overview_bytes,
                 sidecar_bytes: sc,
                 has_sidecar: sc_path.is_file(),
             };
@@ -239,6 +244,7 @@ pub fn delete_old_releases(data_dir: &Path) -> Result<u64, String> {
 mod tests {
     use super::*;
     use crate::mwm::catalog::parse_catalog_json;
+    use crate::mwm::install::installed_leaf_ids;
     use crate::mwm::migrate::{set_status, write_state, MigrationState, OldMapsDecision};
     use crate::mwm::release::write_active_version;
     use tempfile::tempdir;
@@ -301,6 +307,63 @@ mod tests {
         assert_eq!(delete_leaf(dir.path(), "Norway_Hedmark").unwrap(), 1010);
         assert!(delete_leaf(dir.path(), "Norway_Hedmark").is_err());
         assert_eq!(delete_old_releases(dir.path()).unwrap(), 250);
+    }
+
+    #[test]
+    fn overview_never_listed_and_deletes_with_leaf() {
+        let dir = tempdir().unwrap();
+        setup(dir.path());
+        let rel = release_dir(dir.path(), "261105");
+        fs::create_dir_all(rel.join("overviews")).unwrap();
+        let ov_bytes = vec![0u8; 200];
+        let meta_bytes = br#"{"content_id":"x","sha256":"y","bytes":200}"#;
+        fs::write(overview_mwm_path(&rel, "Norway_Hedmark"), &ov_bytes).unwrap();
+        fs::write(overview_meta_path(&rel, "Norway_Hedmark"), meta_bytes).unwrap();
+        // Legacy leaves hardlink must also be scrubbed on delete.
+        fs::write(
+            rel.join("leaves/NaviOverview-Norway_Hedmark.mwm"),
+            vec![0u8; 50],
+        )
+        .unwrap();
+
+        let cat = parse_catalog_json(include_str!(
+            "../../tests/fixtures/mwm/catalog-v2.example.json"
+        ))
+        .unwrap();
+        let s = storage_summary(dir.path(), Some(&cat));
+        assert!(
+            s.groups
+                .iter()
+                .flat_map(|g| &g.leaves)
+                .all(|l| !l.id.starts_with("NaviOverview-")),
+            "NaviOverview-* must not appear in disk-usage / downloader groups"
+        );
+        let norway = s
+            .groups
+            .iter()
+            .flat_map(|g| &g.leaves)
+            .find(|l| l.id == "Norway_Hedmark")
+            .expect("Hedmark leaf");
+        // Leaf MWM (1000) + overview + meta folded into mwm_bytes; sidecar separate.
+        assert_eq!(
+            norway.mwm_bytes,
+            1000 + ov_bytes.len() as u64 + meta_bytes.len() as u64
+        );
+        assert_eq!(norway.sidecar_bytes, 10);
+
+        let freed = delete_leaf(dir.path(), "Norway_Hedmark").unwrap();
+        assert_eq!(
+            freed,
+            1000 + 10 + ov_bytes.len() as u64 + meta_bytes.len() as u64 + 50
+        );
+        assert!(!overview_mwm_path(&rel, "Norway_Hedmark").is_file());
+        assert!(!overview_meta_path(&rel, "Norway_Hedmark").is_file());
+        assert!(!rel.join("leaves/NaviOverview-Norway_Hedmark.mwm").is_file());
+        assert!(
+            !installed_leaf_ids(dir.path(), "261105")
+                .iter()
+                .any(|id| id.starts_with("NaviOverview-"))
+        );
     }
 
     #[test]

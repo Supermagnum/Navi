@@ -109,7 +109,9 @@ pub fn overview_meta_path(release_or_staging: &Path, region_id: &str) -> PathBuf
         .join(format!("{}.meta.json", overview_country_id(region_id)))
 }
 
-/// CoMaps-visible copy under `leaves/` (version symlink / mirror picks this up).
+/// Legacy path under `leaves/` used by early builds that hardlinked overviews
+/// into the CoMaps Storage scan tree. Current installs keep overviews only
+/// under [`overview_mwm_path`] and register them via Framework::RegisterMap.
 pub fn overview_leaf_link_path(release_or_staging: &Path, region_id: &str) -> PathBuf {
     release_or_staging
         .join("leaves")

@@ -3,31 +3,52 @@
 NaviOverview-\* MWMs are CoMaps `MwmInfo::WORLD` (scale 0–9) but must not
 replace official `World.mwm` for search, localities, or routing.
 
-## Changed for multi-world drawing
+Status key: **fixed** (code changed for multi-world), **safe as is** (already
+World-name or section-gated), **n/a** (not about MWM World type).
 
-| Location | Change | Why |
-|----------|--------|-----|
-| `DataSource::ForEachInIntervals` | Invoke callback for **every** intersecting WORLD MWM; keep single COASTS slot | Draw official World + each `NaviOverview-*` at z7–z9 |
-| `RuleDrawer` | Exempt isolines from `NaviOverview-*` when contours toggle is off | Overview relief is base map, not optional contours |
-| `IsolinesManager` | Ignore `NaviOverview-*` in viewport / state | No `isolines_info` must not force NoData / UI change |
+## Drawing / isolines
 
-## Kept World-only (name == `World`)
+| Location | Status | Notes |
+|----------|--------|-------|
+| `DataSource::ForEachInIntervals` | fixed | Every intersecting WORLD MWM; single COASTS slot (0016) |
+| `RuleDrawer` isolines toggle | fixed | Exempt `NaviOverview-*` when contours off (0016 / 0015) |
+| `IsolinesManager` viewport / NoData | fixed | Ignore overview ids so missing `isolines_info` does not force NoData |
 
-| Location | Change | Why |
-|----------|--------|-----|
-| `indexer::FindWorld` | Prefer country name `World`; fallback only if missing | Search, cities boundaries, cross-border graph |
-| `LocalityFinder::UpdateMaps` | Set `m_worldId` only for `World` | Locality geometry |
-| `RegionsSparseGraph` | Unchanged (`FindWorld`) | Cross-border routing graph |
-| `Storage::IsWorldCountryID` | Unchanged (`starts_with("World")`) | `NaviOverview-*` is not matched |
-| RoutesBuilder (patch 0012) | Also skip `NaviOverview-*` | Keep out of `numMwmIds` |
-| Navi search shim | Skip registering `NaviOverview-*` | Draw-only |
-| `Storage::RegisterLocalFile` (0017) | Skip `GetCountryFile` for non-leaves | Fake overview MWMs |
-| `Storage::GetParentIdFor` (0017) | Return empty if absent from tree | Avoid CHECK on overview ids |
-| `CategoriesCache::Load` (0018) | No-op without `sdx` | Overview MWMs have no search index |
-| `FindWorld` (0016) | Official `World` only (no overview fallback) | Search must not open overview `sdx` |
+## Search / localities
 
-## Unchanged / not World-MWM
+| Location | Status | Notes |
+|----------|--------|-------|
+| `indexer::FindWorld` | fixed | Official name `World` only; never fall back to overview (0016) |
+| `LocalityFinder::UpdateMaps` | fixed | `m_worldId` only when name == `World` (0016) |
+| `search::Geocoder` (`FindWorld`, WORLD branches) | safe as is | Uses `FindWorld` / treats any WORLD as city-scale; overviews lack `sdx` |
+| `CategoriesCache::Load` | fixed | Skip when `!HasSearchIndex()` (0018) |
+| `CitiesBoundariesTable` | safe as is | `FindWorld` only |
+| `feature_to_osm` / cities helpers | safe as is | `FindWorld` only |
+| Navi search shim (`navi_comaps.cpp`) | fixed | Skips registering `NaviOverview-*` for search |
+
+## Routing / graphs
+
+| Location | Status | Notes |
+|----------|--------|-------|
+| `DeserializeIndexGraph` / `NumRoads` | fixed | Skip if `!IsExist(ROUTING_FILE_TAG)` (0018) |
+| `RegionsSparseGraph` | safe as is | `FindWorld` + `ROUTING_WORLD_FILE_TAG` IsExist |
+| `CrossMwmGraph` | safe as is | `GetSectionStatus` / NoSection; overviews not in Storage numMwmIds |
+| RoutesBuilder `numMwmIds` (0012) | fixed | Skip `World` / `WorldCoasts` / `NaviOverview-*` |
+| Transit / restriction / maxspeeds loaders | safe as is | Already `IsExist` gated |
+| Traffic (`traffic_info`) | n/a | No World-type assumption; keys section gated |
+
+## Storage / platform
+
+| Location | Status | Notes |
+|----------|--------|-------|
+| `Storage::IsWorldCountryID` | safe as is | `starts_with("World")` — overviews do not match |
+| `Storage::RegisterLocalFile` / `GetParentIdFor` (0017) | fixed | Soft-fail for fake / absent ids (safety net) |
+| Overview registration (0019) | fixed | `Framework::RegisterMap` only; no Storage |
+| `local_country_file_utils` World at root | n/a | Official World / WorldCoasts layout only |
+| `GetMwmsByRect` / countries.txt | safe as is | Overviews not listed as leaves |
+
+## Unchanged product surfaces
 
 - Official `World.mwm` / `WorldCoasts.mwm` download and root promotion
-- `GetMwmsByRect` (countries.txt leaves only; overviews not listed)
 - Tint / hillshade (out of scope)
+- Catalog without `overviews` key → download path is a no-op

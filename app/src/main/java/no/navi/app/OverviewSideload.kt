@@ -8,12 +8,15 @@ import java.security.MessageDigest
 
 /**
  * Debug-only helper: copy trial `NaviOverview-*.mwm` files into the active
- * release so drape can register them before Scandinavia is published live.
+ * release `overviews/` so drape can register them before Scandinavia is live.
  *
  * Host scratch: `/media/navi/haaken-scratch/navi-overview-trial` (also on 192.168.1.195).
  * Push into the app-files tree (scoped storage cannot list bare `/sdcard/...`):
  * `{externalFiles}/navi-overview-trial`. Intent: `navi_overview_sideload_dir`
  * (debuggable / releasetest only).
+ *
+ * Files stay under `releases/{ver}/overviews/` — not `leaves/` — so CoMaps
+ * Storage never sees them; [ComapsDrapeBootstrap] registers via Framework only.
  */
 object OverviewSideload {
     private const val TAG = "OverviewSideload"
@@ -38,7 +41,8 @@ object OverviewSideload {
             return 0
         }
         val overviews = File(root, "releases/$version/overviews").also { it.mkdirs() }
-        val leaves = File(root, "releases/$version/leaves").also { it.mkdirs() }
+        // Drop legacy leaf hardlinks from earlier Storage-based installs.
+        val leaves = File(root, "releases/$version/leaves")
         var n = 0
         trialDir
             .listFiles { f -> f.isFile && f.name.startsWith(PREFIX) && f.name.endsWith(".mwm") }
@@ -54,11 +58,24 @@ object OverviewSideload {
                         .put("bytes", dest.length())
                         .toString(),
                 )
-                src.copyTo(File(leaves, src.name), overwrite = true)
+                File(leaves, src.name).takeIf { it.isFile }?.delete()
                 n++
                 Log.i(TAG, "sideloaded ${src.name} bytes=${dest.length()}")
             }
         return n
+    }
+
+    /** Absolute path of the active release overviews directory, or null. */
+    fun overviewsDir(context: Context): File? {
+        val root = MwmDataDir.mwmRoot(context)
+        val version =
+            runCatching {
+                JSONObject(File(root, "active.json").readText())
+                    .optString("version")
+                    .trim()
+                    .ifEmpty { null }
+            }.getOrNull() ?: return null
+        return File(root, "releases/$version/overviews")
     }
 
     private fun sha256Hex(file: File): String {

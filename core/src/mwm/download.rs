@@ -500,34 +500,14 @@ fn write_overview_meta(path: &Path, meta: &OverviewMetaOnDisk) -> Result<(), Mwm
     Ok(())
 }
 
-fn expose_overview_in_leaves(
-    release_or_staging: &Path,
-    region_id: &str,
-) -> Result<(), MwmDownloadError> {
-    let src = overview_mwm_path(release_or_staging, region_id);
+/// Remove a legacy `leaves/NaviOverview-*` hardlink from earlier builds that
+/// registered overviews through Storage. Overviews now live only under
+/// `overviews/` and are registered via Framework::RegisterMap.
+fn remove_legacy_overview_leaf_link(release_or_staging: &Path, region_id: &str) {
     let dest = overview_leaf_link_path(release_or_staging, region_id);
-    if !src.is_file() {
-        return Ok(());
-    }
-    if let Some(parent) = dest.parent() {
-        fs::create_dir_all(parent)?;
-    }
     if dest.is_file() {
-        let same = fs::metadata(&src)
-            .ok()
-            .zip(fs::metadata(&dest).ok())
-            .is_some_and(|(a, b)| a.len() == b.len());
-        if same {
-            return Ok(());
-        }
         let _ = fs::remove_file(&dest);
     }
-    // Prefer hardlink (same fs); fall back to copy.
-    if fs::hard_link(&src, &dest).is_ok() {
-        return Ok(());
-    }
-    fs::copy(&src, &dest)?;
-    Ok(())
 }
 
 fn overview_up_to_date(release_or_staging: &Path, ov: &CatalogOverview) -> bool {
@@ -550,7 +530,7 @@ fn download_one_overview(
     cancel: CancelFlag<'_>,
 ) -> Result<bool, MwmDownloadError> {
     if overview_up_to_date(release_or_staging, ov) {
-        expose_overview_in_leaves(release_or_staging, &ov.region)?;
+        remove_legacy_overview_leaf_link(release_or_staging, &ov.region);
         return Ok(false);
     }
     let dest = overview_mwm_path(release_or_staging, &ov.region);
@@ -567,7 +547,7 @@ fn download_one_overview(
             bytes: ov.bytes,
         },
     )?;
-    expose_overview_in_leaves(release_or_staging, &ov.region)?;
+    remove_legacy_overview_leaf_link(release_or_staging, &ov.region);
     Ok(true)
 }
 
@@ -608,8 +588,9 @@ pub fn download_overviews_for_leaves(
 }
 
 /// Debug/trial helper: copy `NaviOverview-*.mwm` from [trial_dir] into the
-/// active release `overviews/` (+ leaves hardlink). SHA-256 becomes the
-/// `content_id`. Returns the number of files installed.
+/// active release `overviews/` only (no `leaves/` hardlink — Framework
+/// registers them without Storage). SHA-256 becomes the `content_id`.
+/// Returns the number of files installed.
 pub fn sideload_overviews_from_dir(data_dir: &Path, trial_dir: &Path) -> Result<usize, String> {
     let version = super::release::read_active_version(data_dir)
         .map_err(|e| e.to_string())?
@@ -617,7 +598,6 @@ pub fn sideload_overviews_from_dir(data_dir: &Path, trial_dir: &Path) -> Result<
         .version;
     let release = super::storage::release_dir(data_dir, &version);
     fs::create_dir_all(release.join("overviews")).map_err(|e| e.to_string())?;
-    fs::create_dir_all(release.join("leaves")).map_err(|e| e.to_string())?;
     let mut n = 0usize;
     let rd = fs::read_dir(trial_dir).map_err(|e| e.to_string())?;
     for entry in rd.flatten() {
@@ -643,7 +623,7 @@ pub fn sideload_overviews_from_dir(data_dir: &Path, trial_dir: &Path) -> Result<
             },
         )
         .map_err(|e| e.to_string())?;
-        expose_overview_in_leaves(&release, region).map_err(|e| e.to_string())?;
+        remove_legacy_overview_leaf_link(&release, region);
         n += 1;
     }
     Ok(n)
@@ -923,6 +903,31 @@ mod tests {
     }
 
     #[test]
+    fn empty_overviews_catalog_is_noop() {
+        with_mwm_client_override(Some(true), || {
+            let dir = tempdir().unwrap();
+            let staging = begin_staging(dir.path(), "261105").unwrap();
+            let catalog = parse_catalog_json(include_str!(
+                "../../tests/fixtures/mwm/catalog-v2.example.json"
+            ))
+            .unwrap();
+            assert!(catalog.overviews.is_empty());
+            let mut progress = DownloadProgress::default();
+            let n = download_overviews_for_leaves(
+                &staging,
+                &catalog,
+                "https://example.invalid",
+                &["Norway_Hedmark".into()],
+                None,
+                &mut progress,
+            )
+            .unwrap();
+            assert_eq!(n, 0);
+            assert!(!staging.join("overviews").exists() || staging.join("overviews").read_dir().map(|rd| rd.count()).unwrap_or(0) == 0);
+        });
+    }
+
+    #[test]
     fn overview_skips_when_content_id_unchanged() {
         with_mwm_client_override(Some(true), || {
             let dir = tempdir().unwrap();
@@ -954,6 +959,96 @@ mod tests {
             let mut changed = ov.clone();
             changed.content_id = "cid-2".into();
             assert!(!overview_up_to_date(&staging, &changed));
+        });
+    }
+
+    #[test]
+    fn overview_stays_out_of_leaves_and_installed_list() {
+        with_mwm_client_override(Some(true), || {
+            let dir = tempdir().unwrap();
+            let data = dir.path();
+            let staging = begin_staging(data, "261105").unwrap();
+            let bytes = b"overview-only";
+            let sha = sha256_hex_of_bytes(bytes);
+            let ov = CatalogOverview {
+                region: "Norway_Oppland".into(),
+                file: "NaviOverview-Norway_Oppland.mwm".into(),
+                url: "261105/overviews/NaviOverview-Norway_Oppland.mwm".into(),
+                bytes: bytes.len() as u64,
+                sha256: sha.clone(),
+                scales: vec![7, 9],
+                content_id: "cid-leaf-free".into(),
+            };
+            // Simulate a legacy leaves/ hardlink that must be scrubbed.
+            let legacy = overview_leaf_link_path(&staging, &ov.region);
+            fs::create_dir_all(legacy.parent().unwrap()).unwrap();
+            fs::write(&legacy, b"stale").unwrap();
+            let mwm = overview_mwm_path(&staging, &ov.region);
+            fs::create_dir_all(mwm.parent().unwrap()).unwrap();
+            fs::write(&mwm, bytes).unwrap();
+            write_overview_meta(
+                &overview_meta_path(&staging, &ov.region),
+                &OverviewMetaOnDisk {
+                    content_id: ov.content_id.clone(),
+                    sha256: sha,
+                    bytes: ov.bytes,
+                },
+            )
+            .unwrap();
+            assert!(overview_up_to_date(&staging, &ov));
+            remove_legacy_overview_leaf_link(&staging, &ov.region);
+            assert!(!legacy.is_file(), "legacy leaves hardlink must be removed");
+            assert!(mwm.is_file(), "canonical overviews/ path kept");
+            // Promote staging layout into a release tree for installed_leaf_ids.
+            let release = super::super::storage::release_dir(data, "261105");
+            fs::create_dir_all(release.join("leaves")).unwrap();
+            fs::create_dir_all(release.join("overviews")).unwrap();
+            fs::write(release.join("leaves/Norway_Oppland.mwm"), b"leaf").unwrap();
+            fs::copy(&mwm, overview_mwm_path(&release, &ov.region)).unwrap();
+            // Fake active.json so helpers that need an active release can run.
+            let mwm_root = super::super::storage::MwmPaths::new(data).root;
+            fs::create_dir_all(&mwm_root).unwrap();
+            fs::write(
+                mwm_root.join("active.json"),
+                r#"{"version":"261105"}"#,
+            )
+            .unwrap();
+            let ids = super::super::install::installed_leaf_ids(data, "261105");
+            assert_eq!(ids, vec!["Norway_Oppland".to_string()]);
+            assert!(
+                !ids.iter().any(|id| id.starts_with("NaviOverview-")),
+                "overviews must not appear in installed leaf / downloader lists"
+            );
+        });
+    }
+
+    #[test]
+    fn sideload_writes_overviews_only() {
+        with_mwm_client_override(Some(true), || {
+            let dir = tempdir().unwrap();
+            let data = dir.path();
+            let mwm_root = super::super::storage::MwmPaths::new(data).root;
+            fs::create_dir_all(mwm_root.join("releases/261105/leaves")).unwrap();
+            fs::create_dir_all(mwm_root.join("releases/261105/overviews")).unwrap();
+            fs::write(mwm_root.join("active.json"), r#"{"version":"261105"}"#).unwrap();
+            let trial = dir.path().join("trial");
+            fs::create_dir_all(&trial).unwrap();
+            fs::write(trial.join("NaviOverview-Norway_Oppland.mwm"), b"trial-ov").unwrap();
+            let n = sideload_overviews_from_dir(data, &trial).unwrap();
+            assert_eq!(n, 1);
+            assert!(overview_mwm_path(
+                &super::super::storage::release_dir(data, "261105"),
+                "Norway_Oppland"
+            )
+            .is_file());
+            assert!(
+                !overview_leaf_link_path(
+                    &super::super::storage::release_dir(data, "261105"),
+                    "Norway_Oppland"
+                )
+                .is_file(),
+                "sideload must not place overviews under leaves/"
+            );
         });
     }
 }

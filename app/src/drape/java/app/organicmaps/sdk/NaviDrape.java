@@ -26,6 +26,11 @@ public final class NaviDrape
   public static native void nativeRegisterMaps();
   /** Re-scan the writable dir after a leaf MWM was deleted (releases the file). */
   public static native void nativeReloadMaps();
+  /**
+   * Register {@code NaviOverview-*.mwm} from an overviews directory via
+   * Framework::RegisterMap only (no Storage). Returns how many files registered.
+   */
+  public static native int nativeRegisterOverviews(String overviewsDir);
   /** 0 = GPS, 1 = estimated (amber), 2 = lost (grey). */
   public static native void nativeSetPuckState(int state);
   public static native void nativeSetSetting(String key, String value);

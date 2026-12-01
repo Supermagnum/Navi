@@ -1,0 +1,66 @@
+From: Navi
+Subject: [PATCH] navi: register overview MWMs via Framework without Storage
+
+NaviOverview-* live under releases/{ver}/overviews/ and must not enter
+Storage (downloader / fake-country CHECKs). Register them with
+Framework::RegisterMap only after AddLocalMaps.
+
+---
+--- a/android/sdk/src/main/cpp/navi/navi_drape.cpp
++++ b/android/sdk/src/main/cpp/navi/navi_drape.cpp
+@@ -26,6 +26,12 @@
+ #include "kml/types.hpp"
+ 
+ #include "platform/settings.hpp"
++#include "platform/local_country_file.hpp"
++#include "platform/local_country_file_utils.hpp"
++#include "platform/platform.hpp"
++#include "indexer/mwm_set.hpp"
++#include "base/logging.hpp"
++#include "defines.hpp"
++
++#include <cstring>
+ 
+ #include <algorithm>
+ #include <cmath>
+@@ -189,6 +195,40 @@
+   g_framework->AddLocalMaps();
+ }
+ 
++// Register NaviOverview-*.mwm from an overviews directory via Framework::RegisterMap
++// only (no Storage::RegisterLocalFile). Keeps overviews out of the downloader tree.
++JNIEXPORT jint JNICALL Java_app_organicmaps_sdk_NaviDrape_nativeRegisterOverviews(JNIEnv * env, jclass,
++                                                                                 jstring jdir)
++{
++  if (!g_framework)
++    return 0;
++  std::string const dir = jni::ToNativeString(env, jdir);
++  if (dir.empty())
++    return 0;
++
++  Platform::FilesList files;
++  Platform::GetFilesByExt(dir, DATA_FILE_EXTENSION, files);
++  int registered = 0;
++  for (auto const & fileName : files)
++  {
++    if (fileName.rfind("NaviOverview-", 0) != 0)
++      continue;
++    auto const stem = fileName.substr(0, fileName.size() - std::strlen(DATA_FILE_EXTENSION));
++    platform::CountryFile country(stem);
++    // Version 0: LocalCountryFile discovers the on-disk version from the file.
++    platform::LocalCountryFile local(dir, country, 0 /* version */);
++    local.SyncWithDisk();
++    if (!local.OnDisk(MapFileType::Map))
++      continue;
++    auto const res = g_framework->NativeFramework()->RegisterMap(local);
++    if (res.second == MwmSet::RegResult::Success || res.second == MwmSet::RegResult::VersionAlreadyExists)
++      ++registered;
++    else
++      LOG(LWARNING, ("navi overview: cannot register", local, static_cast<int>(res.second)));
++  }
++  return registered;
++}
++
+ // Navi position puck: 0 = GPS (blue), 1 = estimated (amber), 2 = position lost (grey). Selects the arrow colour
+ // and the navi-puck-* point sprite.
+ JNIEXPORT void JNICALL Java_app_organicmaps_sdk_NaviDrape_nativeSetPuckState(JNIEnv *, jclass, jint state)

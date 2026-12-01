@@ -1,9 +1,11 @@
 From: Navi
 Subject: [PATCH] navi: tolerate fake overview MWMs in Storage
 
-NaviOverview-* files are registered as Storage "fake countries" (not in
-countries.txt). RegisterLocalFile must not call GetCountryFile on them;
-GetParentIdFor must not CHECK when the id is absent from the tree.
+Safety net: overviews are registered via Framework::RegisterMap only (see
+0019) and live under overviews/, not leaves/. If a legacy leaves/ hardlink
+still exists, RegisterLocalFile must not call GetCountryFile on fake ids
+absent from countries.txt, and GetParentIdFor must not CHECK when the id
+is absent from the tree.
 
 ---
 --- a/libs/storage/storage.cpp

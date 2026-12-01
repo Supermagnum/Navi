@@ -19,8 +19,8 @@ import java.util.concurrent.Executors
  * active.json, world-release.json
  * World.mwm, WorldCoasts.mwm            (promoted by activate_release)
  * releases/{ver}/leaves/{Leaf}.mwm
- * releases/{ver}/leaves/NaviOverview-*.mwm  (hardlink from overviews/ for CoMaps scan)
  * releases/{ver}/overviews/NaviOverview-*.mwm (+ .meta.json content_id)
+ *   (draw-only; Framework::RegisterMap — not under leaves/ / Storage)
  * releases/{ver}/sidecars/...           (optional)
  * ```
  * CoMaps scans the MWM files inside `{writable}/{version}` (version = up to 6 digits) and reads
