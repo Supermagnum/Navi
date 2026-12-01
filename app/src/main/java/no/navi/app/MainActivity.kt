@@ -550,6 +550,16 @@ class MainActivity : ComponentActivity() {
             NaviMapTestHooks.requestContoursEnabled = on
             android.util.Log.i("NaviCamera", "requestContoursEnabled=$on")
         }
+        // Debug/trial: sideload NaviOverview-*.mwm before Scandinavia is live.
+        intent.getStringExtra("navi_overview_sideload_dir")?.trim()?.takeIf { it.isNotEmpty() }?.let { dir ->
+            if (NaviMapTestHooks.replayHooksEnabled()) {
+                val n = OverviewSideload.installFromDir(this, java.io.File(dir))
+                android.util.Log.i("OverviewSideload", "intent dir=$dir installed=$n")
+                if (n > 0) {
+                    ComapsSessionBootstrap.onMwmsChanged(this)
+                }
+            }
+        }
         intent.getStringExtra("navi_overlay_polyline_file")?.trim()?.takeIf { it.isNotEmpty() }?.let { path ->
             val poly =
                 java.io

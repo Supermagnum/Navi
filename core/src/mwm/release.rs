@@ -95,6 +95,7 @@ pub fn begin_staging(data_dir: &Path, version: &str) -> Result<PathBuf, ReleaseS
     let staging = staging_dir(data_dir, version);
     fs::create_dir_all(staging.join("leaves"))?;
     fs::create_dir_all(staging.join("sidecars"))?;
+    fs::create_dir_all(staging.join("overviews"))?;
     Ok(staging)
 }
 
@@ -223,7 +224,7 @@ pub fn merge_staging_into_release(
     if has_world {
         promote_world_overlays_to_root(data_dir, &staging, version)?;
     }
-    for sub in ["leaves", "sidecars"] {
+    for sub in ["leaves", "sidecars", "overviews"] {
         let src_dir = staging.join(sub);
         if !src_dir.is_dir() {
             continue;

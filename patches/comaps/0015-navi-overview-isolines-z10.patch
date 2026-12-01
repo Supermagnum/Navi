@@ -1,0 +1,144 @@
+diff --git a/data/styles/default/dark/colors.mapcss b/data/styles/default/dark/colors.mapcss
+index b79374698..c4c307ed1 100644
+--- a/data/styles/default/dark/colors.mapcss
++++ b/data/styles/default/dark/colors.mapcss
+@@ -264,14 +264,14 @@
+ 
+ /* 7.ISOLINES COLORS */
+ 
+-@isoline1000: #496149;
+-@isoline500: #496149;
+-@isoline100: #496149;
+-@isoline50: #496149;
+-@isoline10: #496149;
+-
+-@label_isoline1000: #496149;
+-@label_isoline500: #496149;
+-@label_isoline100: #496149;
+-@label_isoline50: #496149;
+-@label_isoline10: #496149;
++@isoline1000: #C88546;
++@isoline500: #C88546;
++@isoline100: #D4A06A;
++@isoline50: #D4A06A;
++@isoline10: #D4A06A;
++
++@label_isoline1000: #E8C49A;
++@label_isoline500: #E8C49A;
++@label_isoline100: #E8C49A;
++@label_isoline50: #E8C49A;
++@label_isoline10: #E8C49A;
+diff --git a/data/styles/default/include/Basemap.mapcss b/data/styles/default/include/Basemap.mapcss
+index 4bbe14ec2..db45dc6f2 100644
+--- a/data/styles/default/include/Basemap.mapcss
++++ b/data/styles/default/include/Basemap.mapcss
+@@ -842,11 +842,14 @@ line|z19-[natural=tree_row],
+ {width: 6.5;}
+ 
+ 
+-/* 9. ISOLINES */
++/* 9. ISOLINES
++ * Overview (z10): large steps only (500/1000 m classes) — country MWMs first appear here.
++ * z11+ unchanged ladder (100 → 50 → 10). No labels at z10 (see Basemap_label).
++ */
+ 
+-line|z11-[isoline=step_1000],
++line|z10-[isoline=step_1000],
+ {color: @isoline1000;}
+-line|z11-[isoline=step_500],
++line|z10-[isoline=step_500],
+ {color: @isoline500;}
+ 
+ line|z12-[isoline=step_100],
+@@ -860,6 +863,12 @@ line|z15-[isoline=step_10],
+ {color: @isoline10;}
+ 
+ 
++/* Coarse overview — Kartverket-like thin brown index lines */
++line|z10[isoline=step_1000],
++{width: 1.0; opacity: 0.55;}
++line|z10[isoline=step_500],
++{width: 0.6; opacity: 0.35;}
++
+ line|z11[isoline=step_1000],
+ {width: 0.8; opacity: 0.4;}
+ line|z11[isoline=step_500],
+diff --git a/data/styles/default/include/priorities_3_FG.prio.txt b/data/styles/default/include/priorities_3_FG.prio.txt
+index d6aa0e62e..c7d9b2734 100644
+--- a/data/styles/default/include/priorities_3_FG.prio.txt
++++ b/data/styles/default/include/priorities_3_FG.prio.txt
+@@ -587,9 +587,9 @@ barrier-ditch                                       # line z16-
+ 
+ isoline-step_10                                     # line z15- (also has pathtext z17-)
+ isoline-step_100                                    # line z12- (also has pathtext z14-)
+-isoline-step_1000                                   # line z11- (also has pathtext z11-)
++isoline-step_1000                                   # line z10- (also has pathtext z11-)
+ isoline-step_50                                     # line z14- (also has pathtext z16-)
+-isoline-step_500                                    # line z11- (also has pathtext z12-)
++isoline-step_500                                    # line z10- (also has pathtext z12-)
+ isoline-zero                                        # line z15- (also has pathtext z17-)
+ === 50
+ 
+diff --git a/data/styles/default/include/priorities_4_overlays.prio.txt b/data/styles/default/include/priorities_4_overlays.prio.txt
+index 57e1263e3..c5470a2bd 100644
+--- a/data/styles/default/include/priorities_4_overlays.prio.txt
++++ b/data/styles/default/include/priorities_4_overlays.prio.txt
+@@ -570,10 +570,10 @@ highway-bus_stop                                    # icon z15- (also has captio
+ amenity-drinking_water                              # icon z17- (also has caption(optional) z18-)
+ === 3500
+ 
+-isoline-step_1000                                   # pathtext z11- (also has line z11-)
++isoline-step_1000                                   # pathtext z11- (also has line z10-)
+ === 3400
+ 
+-isoline-step_500                                    # pathtext z12- (also has line z11-)
++isoline-step_500                                    # pathtext z12- (also has line z10-)
+ === 3350
+ 
+ aeroway-terminal                                    # caption z15- (also has area z14-)
+diff --git a/data/styles/default/light/colors.mapcss b/data/styles/default/light/colors.mapcss
+index 1d66a7245..fa7be3738 100644
+--- a/data/styles/default/light/colors.mapcss
++++ b/data/styles/default/light/colors.mapcss
+@@ -263,14 +263,15 @@
+ 
+ /* 7.ISOLINES COLORS */
+ 
+-@isoline1000: #496149;
+-@isoline500: #496149;
+-@isoline100: #496149;
+-@isoline50: #567556;
+-@isoline10: #567556;
+-
+-@label_isoline1000: #496149;
+-@label_isoline500: #496149;
+-@label_isoline100: #496149;
+-@label_isoline50: #567556;
+-@label_isoline10: #567556;
++/* Terrain brown (Kartverket hoydekurver medium=T ≈ #C88546); keep labels slightly darker */
++@isoline1000: #A06A38;
++@isoline500: #B87A42;
++@isoline100: #C88546;
++@isoline50: #C88546;
++@isoline10: #D4A06A;
++
++@label_isoline1000: #6B4524;
++@label_isoline500: #6B4524;
++@label_isoline100: #6B4524;
++@label_isoline50: #6B4524;
++@label_isoline10: #6B4524;
+diff --git a/libs/map/isolines_manager.cpp b/libs/map/isolines_manager.cpp
+index 364f4112d..b874859db 100644
+--- a/libs/map/isolines_manager.cpp
++++ b/libs/map/isolines_manager.cpp
+@@ -6,7 +6,9 @@
+ #include "base/assert.hpp"
+ #include "base/logging.hpp"
+ 
+-int constexpr kMinIsolinesZoom = 11;
++// Country MWMs (and their isoline features) begin at draw scale 10; World has none.
++// Keep gate at 10 so overview can show large-step isolines without loading at World zooms.
++int constexpr kMinIsolinesZoom = 10;
+ 
+ IsolinesManager::IsolinesManager(DataSource & dataSource, GetMwmsByRectFn const & getMwmsByRectFn)
+   : m_dataSource(dataSource)

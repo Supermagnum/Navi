@@ -556,7 +556,11 @@ std::shared_ptr<SearchState> EnsureSearch()
   for (auto const & localFile : localFiles)
   {
     // World carries city/country localities; WorldCoasts is render-only.
-    if (localFile.GetCountryFile().GetName() == WORLD_COASTS_FILE_NAME)
+    // NaviOverview-* are draw-only World-type landcover/contour MWMs (no search).
+    auto const & countryName = localFile.GetCountryFile().GetName();
+    if (countryName == WORLD_COASTS_FILE_NAME)
+      continue;
+    if (countryName.rfind("NaviOverview-", 0) == 0)
       continue;
     auto const res = state->dataSource.RegisterMap(localFile);
     if (res.second == MwmSet::RegResult::Success)
