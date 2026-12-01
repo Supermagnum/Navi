@@ -432,7 +432,12 @@ class OverviewLiveE2eInstrumentedTest {
         Log.i(TAG, "map-check: storage+search clean; update counts use same summary (no overview rows)")
     }
 
-    /** f: delete Norway leaves; Norway overviews gone; Bergslagen overview kept. */
+    /**
+     * f: delete Norway leaves while Sweden_Bergslagen stays installed.
+     * Bergslagen overview must remain. Norway overviews that are still within
+     * 150 km of Bergslagen may be kept as geographic neighbours; deleting
+     * Bergslagen then prunes those neighbour-only overviews.
+     */
     @Test
     fun f_delete_norway_keeps_neighbour_overview() {
         val dir = overviewsDir()
@@ -453,13 +458,28 @@ class OverviewLiveE2eInstrumentedTest {
         }
         ComapsSessionBootstrap.ensureOpen(ctx, force = true)
 
-        val norwayAfter =
+        val norwayAfterBergslagenOnly =
             dir.list()
                 ?.filter { it.startsWith("NaviOverview-Norway_") && it.endsWith(".mwm") }
                 .orEmpty()
-        assertTrue("Norway overviews should be removed: $norwayAfter", norwayAfter.isEmpty())
         assertTrue(
-            "neighbour overview must remain",
+            "Bergslagen leaf overview must remain",
+            File(dir, "NaviOverview-Sweden_Bergslagen.mwm").isFile,
+        )
+
+        val berg = JSONObject(mwmStorageDeleteLeaf(dataDir.absolutePath, "Sweden_Bergslagen"))
+        assertTrue("delete Bergslagen: $berg", berg.optBoolean("ok"))
+        ComapsSessionBootstrap.ensureOpen(ctx, force = true)
+        val norwayAfterAll =
+            dir.list()
+                ?.filter { it.startsWith("NaviOverview-Norway_") && it.endsWith(".mwm") }
+                .orEmpty()
+        assertTrue(
+            "Norway neighbour-only overviews must prune after Bergslagen delete: $norwayAfterAll",
+            norwayAfterAll.isEmpty(),
+        )
+        assertFalse(
+            "Bergslagen overview removed with its leaf when no other installed leaf needs it",
             File(dir, "NaviOverview-Sweden_Bergslagen.mwm").isFile,
         )
         out(
@@ -467,11 +487,9 @@ class OverviewLiveE2eInstrumentedTest {
             JSONObject()
                 .put("deleted", deleted)
                 .put("norway_overviews_before", JSONArray(norwayBefore))
-                .put("norway_overviews_after", JSONArray(norwayAfter))
-                .put(
-                    "neighbour_kept",
-                    File(dir, "NaviOverview-Sweden_Bergslagen.mwm").isFile,
-                ),
+                .put("norway_overviews_after_norway_delete", JSONArray(norwayAfterBergslagenOnly))
+                .put("norway_overviews_after_bergslagen_delete", JSONArray(norwayAfterAll))
+                .put("bergslagen_delete", berg),
         )
     }
 
@@ -498,7 +516,18 @@ class OverviewLiveE2eInstrumentedTest {
                 return
             }
         val catalog = JSONObject(catalogText)
-        assertFalse("proxy must strip overviews", catalog.has("overviews") && catalog.getJSONArray("overviews").length() > 0)
+        val hasOverviews =
+            catalog.has("overviews") && catalog.getJSONArray("overviews").length() > 0
+        if (hasOverviews) {
+            out(
+                "g_old_catalog.json",
+                JSONObject()
+                    .put("skipped", true)
+                    .put("reason", "proxy current.json still has overviews (need OVERVIEW_PROXY_MODE=no_overviews)"),
+            )
+            assumeTrue("old-catalog proxy not in no_overviews mode", false)
+            return
+        }
 
         val before =
             overviewsDir()

@@ -485,6 +485,16 @@ object ComapsSessionBootstrap {
             .onFailure { Log.w(TAG, "countries.txt version align failed", it) }
     }
 
+    /**
+     * Stage CoMaps resource files (including `packed_polygons.bin`) into the MWM
+     * root. Safe to call before the first leaf install so overview neighbour
+     * selection can read border rects without waiting for a CoMaps session open.
+     */
+    fun ensureResourcesStaged(context: Context): Boolean {
+        val root = MwmDataDir.mwmRoot(context)
+        return stageResources(context.applicationContext, root)
+    }
+
     /** Copy `assets/comaps-data` next to World.mwm once per app install/update. */
     private fun stageResources(
         ctx: Context,

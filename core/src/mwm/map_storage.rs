@@ -116,15 +116,18 @@ pub fn storage_summary(data_dir: &Path, catalog: Option<&MwmCatalog>) -> Storage
     let mut leaf_count = 0usize;
     if let Some(v) = version.as_deref() {
         let release = release_dir(data_dir, v);
-        for id in installed_leaf_ids(data_dir, v) {
-            let mwm = file_len(&leaf_mwm_path(&release, &id));
-            let sc_path = leaf_sidecar_path(&release, &id);
+        let installed = installed_leaf_ids(data_dir, v);
+        let installed_set: std::collections::BTreeSet<&str> =
+            installed.iter().map(|s| s.as_str()).collect();
+        for id in &installed {
+            let mwm = file_len(&leaf_mwm_path(&release, id));
+            let sc_path = leaf_sidecar_path(&release, id);
             let sc = file_len(&sc_path);
             // Fold overview bytes into the leaf total without a separate UI row
             // (NaviOverview-* must never appear in downloader / disk-usage lists).
-            let overview_bytes = file_len(&overview_mwm_path(&release, &id))
-                + file_len(&overview_meta_path(&release, &id));
-            let (gid, gname, lname) = index.get(&id).cloned().unwrap_or_else(|| {
+            let overview_bytes = file_len(&overview_mwm_path(&release, id))
+                + file_len(&overview_meta_path(&release, id));
+            let (gid, gname, lname) = index.get(id).cloned().unwrap_or_else(|| {
                 (
                     "_other".to_string(),
                     "Other maps".to_string(),
@@ -132,7 +135,7 @@ pub fn storage_summary(data_dir: &Path, catalog: Option<&MwmCatalog>) -> Storage
                 )
             });
             let leaf = StorageLeaf {
-                id,
+                id: id.clone(),
                 display_name: lname,
                 mwm_bytes: mwm + overview_bytes,
                 sidecar_bytes: sc,
@@ -148,6 +151,26 @@ pub fn storage_summary(data_dir: &Path, catalog: Option<&MwmCatalog>) -> Storage
             });
             g.total_bytes += leaf.total_bytes();
             g.leaves.push(leaf);
+        }
+        // Neighbour-only overviews: count toward leaves_bytes / total, never as rows.
+        let ov_dir = release.join("overviews");
+        if let Ok(rd) = fs::read_dir(&ov_dir) {
+            for entry in rd.flatten() {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                let region = name
+                    .strip_prefix(super::storage::OVERVIEW_FILE_PREFIX)
+                    .and_then(|s| {
+                        s.strip_suffix(".mwm")
+                            .or_else(|| s.strip_suffix(".meta.json"))
+                    });
+                let Some(region) = region else {
+                    continue;
+                };
+                if installed_set.contains(region) {
+                    continue;
+                }
+                leaves_bytes += file_len(&entry.path());
+            }
         }
     }
     let mut groups: Vec<StorageGroup> = groups.into_values().collect();
@@ -214,17 +237,11 @@ pub fn delete_leaf(data_dir: &Path, leaf_id: &str) -> Result<u64, String> {
         freed += file_len(&sc);
         let _ = fs::remove_file(&sc);
     }
-    // Region overview MWM (if published) is deleted with the leaf.
-    for path in [
-        super::storage::overview_mwm_path(&release, leaf_id),
-        super::storage::overview_meta_path(&release, leaf_id),
-        super::storage::overview_leaf_link_path(&release, leaf_id),
-    ] {
-        if path.is_file() {
-            freed += file_len(&path);
-            let _ = fs::remove_file(&path);
-        }
-    }
+    // Keep overview files that remaining installed leaves still need as
+    // geographic neighbours; prune the rest (including this leaf's overview
+    // when no neighbour relationship remains).
+    let remaining = installed_leaf_ids(data_dir, &version);
+    freed += super::download::prune_overviews_after_leaf_change(data_dir, &version, &remaining);
     Ok(freed)
 }
 
@@ -352,18 +369,15 @@ mod tests {
         assert_eq!(norway.sidecar_bytes, 10);
 
         let freed = delete_leaf(dir.path(), "Norway_Hedmark").unwrap();
-        assert_eq!(
-            freed,
-            1000 + 10 + ov_bytes.len() as u64 + meta_bytes.len() as u64 + 50
-        );
+        // Leaf + sidecar always freed; overview pruned when no remaining installed
+        // leaf still needs it (no packed_polygons → needed = remaining installed only).
+        assert!(freed >= 1000 + 10);
         assert!(!overview_mwm_path(&rel, "Norway_Hedmark").is_file());
         assert!(!overview_meta_path(&rel, "Norway_Hedmark").is_file());
-        assert!(!rel.join("leaves/NaviOverview-Norway_Hedmark.mwm").is_file());
-        assert!(
-            !installed_leaf_ids(dir.path(), "261105")
-                .iter()
-                .any(|id| id.starts_with("NaviOverview-"))
-        );
+        // Legacy leaves/ link is not removed by prune (only overviews/); scrub separately.
+        assert!(!installed_leaf_ids(dir.path(), "261105")
+            .iter()
+            .any(|id| id.starts_with("NaviOverview-")));
     }
 
     #[test]

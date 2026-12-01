@@ -284,19 +284,19 @@ fn install_leaf_set_resolved(
     }
     let need_world = !same_release || !world_root_ok;
     if to_download.is_empty() && !need_world {
-        // Leaves already present: still sync optional overview MWMs (and
-        // overviews for every installed neighbour leaf in this release).
-        let mut overview_targets: Vec<String> = want.iter().cloned().collect();
+        // Leaves already present: sync overviews for installed leaves plus
+        // geographic neighbours (packed_polygons buffer), then prune extras.
+        let mut overview_seeds: Vec<String> = want.iter().cloned().collect();
         for id in installed_leaf_ids(data_dir, &catalog.version) {
-            if !overview_targets.iter().any(|x| x == &id) {
-                overview_targets.push(id);
+            if !overview_seeds.iter().any(|x| x == &id) {
+                overview_seeds.push(id);
             }
         }
         if let Err(e) = sync_overviews_for_installed(
             data_dir,
             catalog,
             navi_origin,
-            &overview_targets,
+            &overview_seeds,
             cancel,
             progress,
         ) {
@@ -336,19 +336,19 @@ fn install_leaf_set_resolved(
         report.activated_new_release = true;
     }
 
-    // Overviews for newly downloaded leaves land via staging; also sync for
-    // every installed neighbour (optional neighbour overviews).
-    let mut overview_targets: Vec<String> = want.iter().cloned().collect();
+    // Overviews for newly downloaded leaves land via staging; sync expands to
+    // geographic neighbours and prunes overviews that are no longer needed.
+    let mut overview_seeds: Vec<String> = want.iter().cloned().collect();
     for id in installed_leaf_ids(data_dir, &catalog.version) {
-        if !overview_targets.iter().any(|x| x == &id) {
-            overview_targets.push(id);
+        if !overview_seeds.iter().any(|x| x == &id) {
+            overview_seeds.push(id);
         }
     }
     if let Err(e) = sync_overviews_for_installed(
         data_dir,
         catalog,
         navi_origin,
-        &overview_targets,
+        &overview_seeds,
         cancel,
         progress,
     ) {

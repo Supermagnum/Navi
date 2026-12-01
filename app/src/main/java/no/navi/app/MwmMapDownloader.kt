@@ -296,6 +296,8 @@ object MwmMapDownloader {
                 isDaemon = true
             }
         poller.start()
+        // Neighbour overview selection reads packed_polygons.bin from the MWM root.
+        ComapsSessionBootstrap.ensureResourcesStaged(app)
         val res =
             runCatching { mwmInstallLeaves(dir, defaultPackServerBaseUrl(), leafIds) }
                 .onFailure { Log.w(TAG, "install threw", it) }
