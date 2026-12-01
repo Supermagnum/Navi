@@ -373,9 +373,12 @@ internal fun ComapsDrapeMap(
                 .AtomicReference(nightMode)
         }
     nightRef.set(nightMode)
-    // Drape pitch is automatic (zoom dependent, max ~53 deg in navigation). Navi's tilt presets and
-    // the 3D switch therefore decide whether the perspective is allowed at all.
-    val allowPerspectiveRef = remember { AtomicBoolean(prefer3d || cameraTiltDeg > 0.0) }
+    // Drape pitch is automatic (zoom dependent, max ~53 deg in FollowRoute). Perspective is
+    // only armed while the navigation camera is on *and* (3D or Karthelling>0). Free-browse
+    // used to call set3d(true,…) whenever prefer3d was on, which left isPerspective/PixelRectIn3d
+    // warped at pitchDeg=0 and offset the MapLibre hillshade overlay.
+    val allowPerspectiveRef =
+        remember { AtomicBoolean(prefer3d || cameraTiltDeg > 0.0) }
     allowPerspectiveRef.set(prefer3d || cameraTiltDeg > 0.0)
     val prefer3dRef = remember { AtomicBoolean(prefer3d) }
     prefer3dRef.set(prefer3d)
@@ -454,7 +457,6 @@ internal fun ComapsDrapeMap(
                     lastNight = night
                 }
                 backend.setContours(contoursRef.get())
-                backend.set3d(allowPerspectiveRef.get(), prefer3dRef.get())
 
                 val wantFollow =
                     when {
@@ -464,6 +466,11 @@ internal fun ComapsDrapeMap(
                     }
                 val hasFix = st.gpsLat != 0.0 || st.gpsLon != 0.0
                 val cam = backend.camera()
+                val wantNav =
+                    navigatingRef.get() && wantFollow != ComapsDrape.Follow.FREE
+                // Buildings always follow prefer3d. Perspective only while navigating.
+                val allowPerspective = wantNav && allowPerspectiveRef.get()
+                backend.set3d(allowPerspective, prefer3dRef.get())
                 if (cam != null) {
                     val actual =
                         when (cam.mode) {
@@ -477,7 +484,6 @@ internal fun ComapsDrapeMap(
                         Log.i(TAG, "set follow mode want=$wantFollow actual=$actual hasFix=$hasFix")
                         backend.setFollowMode(wantFollow)
                     }
-                    val wantNav = navigatingRef.get() && wantFollow != ComapsDrape.Follow.FREE
                     if (wantNav != navApplied) {
                         navApplied = wantNav
                         Log.i(TAG, "navigation camera on=$wantNav")

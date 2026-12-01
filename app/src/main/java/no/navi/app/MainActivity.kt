@@ -7806,6 +7806,23 @@ private fun NaviMapScreen(configurationRevision: Int = 0) {
                 },
                 onOpenMapDownloads = { showTools = true },
             )
+            // Mapterhorn DEM hillshade over the flat CoMaps ground when 3D is on.
+            // True terrain mesh is unavailable (drape has none; MapLibre Native #252).
+            DrapeMapterhornHillshadeOverlay(
+                dataDir = dataDir,
+                enabled = driveHud.optIn3d,
+                cameraLat = mapState.cameraLat ?: mapState.gpsLat.takeIf { it != 0.0 },
+                cameraLon = mapState.cameraLon ?: mapState.gpsLon.takeIf { mapState.gpsLat != 0.0 },
+                cameraZoom = mapState.cameraZoom,
+                cameraBearing = mapState.cameraBearing,
+                onMissingDem = {
+                    status =
+                        localizeBasemapStyleNote(
+                            context,
+                            "3D hillshade needs the terrain download; showing offline map in 2D",
+                        )
+                },
+            )
         } else {
             CorridorMapView(
                 state = mapState,

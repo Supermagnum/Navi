@@ -44,8 +44,8 @@ android {
         minSdk = 26
         targetSdk = 36
         // F-Droid: bump versionCode for each tagged release.
-        versionCode = 43
-        versionName = "0.5.8-beta"
+        versionCode = 46
+        versionName = "0.5.11-beta"
         testInstrumentationRunner = "no.navi.app.NaviAndroidTestRunner"
         // Phase 8 / G4: MWM client always ON (no classic MapLibre / `.rkyv` product path).
         buildConfigField("boolean", "MWM_CLIENT_ENABLED", "true")

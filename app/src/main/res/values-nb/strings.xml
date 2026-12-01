@@ -241,6 +241,7 @@
     <string name="rotation_n_up">N-opp</string>
     <string name="rotation_travel">Kjøreretning</string>
     <string name="settings_3d_experimental">3D (eksperimentelt)</string>
+    <string name="settings_3d_needs_dem">Krever nedlastet terreng-DEM.</string>
     <string name="settings_arm_extension">ARM +1 t ekstra forlengelse</string>
     <string name="settings_battery_kwh">Batterikapasitet (kWh)</string>
     <string name="settings_battery_wh">Batterikapasitet (Wh)</string>
