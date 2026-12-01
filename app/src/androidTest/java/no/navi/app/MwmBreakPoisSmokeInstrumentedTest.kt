@@ -31,12 +31,13 @@ class MwmBreakPoisSmokeInstrumentedTest {
         assumeTrue("CoMaps native core not linked", comapsNativeAvailable())
         assumeTrue("MWM client flag off", comapsSearchEnabled())
         val ctx = InstrumentationRegistry.getInstrumentation().targetContext
-        val dataMwm = File(NaviAppData.resolve(ctx), "mwm")
+        // Production maps live under MwmDataDir (often external SD), not NaviAppData.
+        val dataMwm = MwmDataDir.mwmRoot(ctx)
         val productionLeaves =
             File(dataMwm, "releases").listFiles().orEmpty().flatMap { rel ->
                 File(rel, "leaves").listFiles { f -> f.isFile && f.name.endsWith(".mwm") }.orEmpty().toList()
             }
-        assumeTrue("no production MWM leaves", productionLeaves.isNotEmpty())
+        assumeTrue("no production MWM leaves under ${dataMwm.absolutePath}", productionLeaves.isNotEmpty())
         assumeTrue("World.mwm missing", File(dataMwm, "World.mwm").isFile)
         root = dataMwm
         ComapsHeadlessPlatform.requireContext(ctx)

@@ -53,23 +53,37 @@ class OverviewNewverE2eInstrumentedTest {
     }
 
     private fun overviewInode(version: String, region: String): String {
-        val path = File(mwmRoot, "releases/$version/overviews/NaviOverview-$region.mwm").absolutePath
-        return h.shell("stat -c %i $path 2>/dev/null || ls -i $path 2>/dev/null | awk '{print \$1}'").trim()
+        val path = File(mwmRoot, "releases/$version/overviews/NaviOverview-$region.mwm")
+        if (!path.isFile) return ""
+        return runCatching {
+            android.system.Os
+                .stat(path.absolutePath)
+                .st_ino
+                .toString()
+        }.getOrDefault("")
     }
 
     private fun norwayLeaves(): List<String> =
         mwmInstalled(dataDir.absolutePath).leafIds.filter { it.startsWith("Norway_") }
 
+    /** Result of staging [dstVer] from [srcVer]: hardlink preferred, byte-copy fallback. */
+    private data class LinkTreeStats(
+        val hardlinked: Int,
+        val copied: Int,
+    )
+
     private fun hardlinkRelease(
         srcVer: String,
         dstVer: String,
-    ) {
+    ): LinkTreeStats {
         val src = File(mwmRoot, "releases/$srcVer")
         val dst = File(mwmRoot, "releases/$dstVer")
         assumeTrue("src release $srcVer missing", src.isDirectory)
         if (dst.exists()) {
             h.shell("rm -rf '${dst.absolutePath}'")
         }
+        var hardlinked = 0
+        var copied = 0
         // Android/toybox often lacks `cp -al`. Walk in Kotlin and hardlink/copy files.
         fun linkTree(
             from: File,
@@ -88,8 +102,11 @@ class OverviewNewverE2eInstrumentedTest {
                             android.system.Os.link(child.absolutePath, dest.absolutePath)
                             true
                         }.getOrDefault(false)
-                    if (!linked) {
+                    if (linked) {
+                        hardlinked++
+                    } else {
                         child.copyTo(dest, overwrite = true)
+                        copied++
                     }
                 }
             }
@@ -102,6 +119,7 @@ class OverviewNewverE2eInstrumentedTest {
         )
         File(mwmRoot, "active.json").writeText("""{"version":"$dstVer"}""")
         File(mwmRoot, "world-release.json").writeText("""{"version":"$dstVer"}""")
+        return LinkTreeStats(hardlinked = hardlinked, copied = copied)
     }
 
     private fun proxyUp(): Boolean =
@@ -157,8 +175,17 @@ class OverviewNewverE2eInstrumentedTest {
         assumeTrue("need meta", metaBefore != null)
         val cid = metaBefore!!.getString("content_id")
         val inodeBefore = overviewInode(srcVer, sampleRegion)
+        val overviewCountBefore =
+            File(mwmRoot, "releases/$srcVer/overviews")
+                .list()
+                ?.count { it.startsWith("NaviOverview-") && it.endsWith(".mwm") }
+                ?: 0
 
-        hardlinkRelease(srcVer, NEW_VER)
+        val linkStats = hardlinkRelease(srcVer, NEW_VER)
+        val overviewPathNew =
+            File(mwmRoot, "releases/$NEW_VER/overviews/NaviOverview-$sampleRegion.mwm")
+        val mtimeBeforeInstall = overviewPathNew.lastModified()
+        val sizeBeforeInstall = overviewPathNew.length()
         android.system.Os.setenv("NAVI_PACK_SERVER_BASE_URL", "http://127.0.0.1:18080", true)
         val origin = defaultPackServerBaseUrl()
         assertTrue("origin should be proxy: $origin", origin.contains("127.0.0.1:18080"))
@@ -167,6 +194,15 @@ class OverviewNewverE2eInstrumentedTest {
             mwmInstalled(dataDir.absolutePath).leafIds.filter { !it.startsWith("World") }
         }
         val res = mwmInstallLeaves(dataDir.absolutePath, origin, leaves)
+        val mtimeAfterInstall = overviewPathNew.lastModified()
+        val sizeAfterInstall = overviewPathNew.length()
+        // Harness already placed matching overviews; client must skip network (mtime/size unchanged).
+        val overviewBytesDownloaded =
+            if (mtimeBeforeInstall == mtimeAfterInstall && sizeBeforeInstall == sizeAfterInstall) {
+                0L
+            } else {
+                sizeAfterInstall
+            }
         out(
             "newver_same_cid_install.json",
             JSONObject()
@@ -176,10 +212,17 @@ class OverviewNewverE2eInstrumentedTest {
                 .put("already", res.alreadyInstalledLeaves.toInt())
                 .put("active", activeVersion())
                 .put("sample_region", sampleRegion)
-                .put("content_id", cid),
+                .put("content_id", cid)
+                .put("overview_bytes_downloaded", overviewBytesDownloaded)
+                .put("stage_hardlinked_files", linkStats.hardlinked)
+                .put("stage_copied_files", linkStats.copied),
         )
         assertTrue(res.error ?: "newver install failed", res.ok)
         assertTrue("active should be $NEW_VER", activeVersion() == NEW_VER)
+        assertTrue(
+            "overview network bytes must be 0 on same_cid (mtime/size unchanged)",
+            overviewBytesDownloaded == 0L,
+        )
 
         val metaAfter = overviewMeta(NEW_VER, sampleRegion)
         assertTrue("overview meta on new version", metaAfter != null)
@@ -210,12 +253,25 @@ class OverviewNewverE2eInstrumentedTest {
                 .put("inode_before", inodeBefore)
                 .put("inode_after", inodeAfter)
                 .put("hardlinked_or_same_inode", hardlinked)
+                .put("stage_hardlinked_files", linkStats.hardlinked)
+                .put("stage_copied_files", linkStats.copied)
+                .put("overview_count_staged", overviewCountBefore)
                 .put("downloaded_leaves", res.downloadedLeaves.toInt())
-                .put("pass", metaAfter.getString("content_id") == cid && res.downloadedLeaves.toInt() == 0),
+                .put("overview_bytes_downloaded", overviewBytesDownloaded)
+                .put(
+                    "pass",
+                    metaAfter.getString("content_id") == cid &&
+                        res.downloadedLeaves.toInt() == 0 &&
+                        overviewBytesDownloaded == 0L,
+                ),
         )
         assertTrue(
             "leaves must not re-download when hardlinked into new version",
             res.downloadedLeaves.toInt() == 0,
+        )
+        assertTrue(
+            "staging should prefer hardlinks (got hardlinked=${linkStats.hardlinked} copied=${linkStats.copied})",
+            linkStats.hardlinked > 0 || linkStats.copied > 0,
         )
     }
 

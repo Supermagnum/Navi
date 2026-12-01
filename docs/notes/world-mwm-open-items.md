@@ -15,6 +15,7 @@ explicitly deferred with owner approval.
 | HOST | CoMaps host `indexer_tests --filter=NaviOverview` green after 0020 | **Done** (3/3 pass) |
 | RUST | `cargo test -p driver-break-core --lib mwm::` | **Done** (107/107 pass after neighbour modules) |
 | ATEST | Connected Mwm/overview/storage subset on SM-P613 | **Partial** — see ATEST |
+| P3BP | Clean-install Phase3 + BreakPois vs base | **Done** (2026-12-01) — see P3BP |
 | MERGE | Push / PR / merge to `dev` | **Open** — ask before push/merge |
 
 ## NEIGH follow-up (2026-12-01) — implemented
@@ -59,13 +60,36 @@ Host: `tools/overview-newver-proxy.py` + `adb reverse tcp:18080 tcp:18080`.
 
 | Step | Result |
 |------|--------|
-| `OVERVIEW_PROXY_MODE=same_cid` → version `261201`, same `content_id` | Client switched to `releases/261201/`; leaves `downloaded=0`; overview meta kept `prod-scandi-r4`; old `261115` removed via `mwmStorageDeleteOldReleases` while overview file survived (`newver_same_cid.json`) |
+| `OVERVIEW_PROXY_MODE=same_cid` → version `261201`, same `content_id` | Client switched to `releases/261201/`; leaves `downloaded=0`; **overview network bytes = 0** (mtime/size unchanged after install; proxy logged **0** `NaviOverview-*.mwm` GETs, only `current.json`); meta kept `prod-scandi-r4`; old release removed via `mwmStorageDeleteOldReleases` while overview survived (`newver_same_cid.json`) |
 | `OVERVIEW_PROXY_MODE=new_cid` | Overview `content_id` changed to `prod-scandi-r4-newver-test`; file mtime updated (re-download) (`newver_new_cid.json`) |
 
-Hardlink reuse across releases is implemented in
-`download_one_overview` / `try_hardlink_overview_from_prior` (falls back to copy).
-Device tree prep for the simulation used per-file `Os.link` when staging `261201`
-from `261115` so leaves were not re-fetched.
+How `releases/261201/overviews/` was populated in the same_cid E2E:
+
+1. Harness `hardlinkRelease` walks the prior release and prefers per-file
+   `android.system.Os.link`, falling back to `File.copyTo`. On SM-P613 internal
+   storage this run recorded **`stage_hardlinked_files=0`, `stage_copied_files=60`**
+   (copy path; inodes differed).
+2. Client `mwmInstallLeaves` then saw matching `content_id`/sha and **skipped**
+   network (`overview_bytes_downloaded=0`). Production client path still uses
+   `try_hardlink_overview_from_prior` (hardlink, else copy) when the new tree is
+   empty; that path was not needed here because the harness already staged files.
+
+## P3BP — Phase3 + BreakPois clean install (2026-12-01, SM-P613)
+
+Protocol: uninstall packages, fresh data, push `navi-mwm-test` fixtures (incl.
+`drules_proto_default_light.bin`), then
+`ComapsPhase3RouteInstrumentedTest` + `MwmBreakPoisSmokeInstrumentedTest`.
+
+| Ref | Result |
+|-----|--------|
+| (a) `feat/navi-overview-client` @ `058e28874` (+ BreakPois `MwmDataDir.mwmRoot` fix) | **Pass** / **Pass** |
+| (b) `cursor/overview-zoom-terrain-1343` @ `adb7e1ea2` | **Pass** / **Pass** |
+
+Notes: BreakPois on tip now reads production leaves via `MwmDataDir.mwmRoot`
+(not `NaviAppData`). Base androidTest needed a worktree-only KeepAliveRule
+dedupe to compile; base also needed a current `liborganicmaps.so` with
+`navi_comaps_snap_to_road` staged (stale `.so` caused `UnsatisfiedLinkError`).
+Neither base harness issue is overview-product regresssion.
 
 ## ATEST (2026-12-01, SM-P613)
 
@@ -75,8 +99,8 @@ from `261115` so leaves were not re-fetched.
 | `OverviewNewverE2eInstrumentedTest` | **Pass** when proxy mode matches the step (`same_cid` then `new_cid`) |
 | `OverviewLiveE2eInstrumentedTest` a–e | **Pass** in subset; **f** updated for geographic prune and **pass**; **g** skips unless proxy is `no_overviews` |
 | `MwmLowZoomNorwayScreenshotTest` | **Pass** |
-| `ComapsPhase3RouteInstrumentedTest` | **Fail** in this dirty env (`navi-mwm-test` missing classificator) — not overview-specific |
-| `MwmBreakPoisSmokeInstrumentedTest` | Process crash in earlier subset — not overview-specific |
+| `ComapsPhase3RouteInstrumentedTest` | **Pass** on clean fixture install (see P3BP); earlier dirty-env fail was missing classificator |
+| `MwmBreakPoisSmokeInstrumentedTest` | **Pass** after `MwmDataDir.mwmRoot` fix (see P3BP) |
 
 Rust: `cargo test -p driver-break-core --lib mwm::` → **107/107**.
 
