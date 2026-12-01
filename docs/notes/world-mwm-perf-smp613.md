@@ -14,5 +14,9 @@ Reading: loading eight overview MWMs did not regress p50/p90 vs the same
 pan/zoom script without them on this pass. Absolute ms are inflated by animated
 `am start` camera moves; treat as relative A/B, not steady-state drape FPS.
 
-Note: baseline jank at z7–z9 is already ~50% **without** overviews. Track that
-as a separate issue; it is not introduced by NaviOverview.
+Note: the ~50% jank figure above came from an **intent zoom-churn** harness
+(`am start` camera zoom animation). Cleaner pan-only samples at fixed z7/z8/z9
+with GPS follow held off show **~0% jank** (p50 ≈ 6–8 ms). Intent churn still
+shows high “Slow issue draw commands” (RenderThread/GPU), not UI-thread tile
+decode. Not introduced by NaviOverview; any product fix belongs on a separate
+perf branch (see `world-mwm-open-items.md`).
