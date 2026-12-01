@@ -37,7 +37,13 @@ val naviAbis: List<String> =
 
 android {
     namespace = "no.navi.app"
-    compileSdk = 37
+    // Compose BOM 2026.11.01 (Compose 1.13) requires compileSdk 37.1+.
+    compileSdk {
+        version =
+            release(37) {
+                minorApiLevel = 2
+            }
+    }
 
     defaultConfig {
         applicationId = "no.navi.app"
@@ -276,7 +282,7 @@ dependencies {
     // androidx.test 1.7 / Espresso 3.7: API 37 removes InputManager.getInstance();
     // Espresso 3.6.1 still reflected it (Compose ui-test → Espresso.onIdle crash).
     // Release notes (Espresso 3.7.0, 2025-07-30): use getSystemService instead.
-    // App compileSdk/targetSdk stay 36 — device API 37 only needs newer *test* libs.
+    // targetSdk stays 36; compileSdk is 37.2. Device API 37 still needs these *test* libs.
     androidTestImplementation("androidx.test.ext:junit:1.3.0")
     androidTestImplementation("androidx.test:runner:1.7.0")
     androidTestImplementation("androidx.test:rules:1.7.0")

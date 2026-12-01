@@ -51,7 +51,13 @@ val stageComapsSdkAssets =
 
 android {
     namespace = "app.organicmaps.sdk"
-    compileSdk = 37
+    // Match app compileSdk: Compose / AndroidX AARs require 37.1+.
+    compileSdk {
+        version =
+            release(37) {
+                minorApiLevel = 2
+            }
+    }
 
     defaultConfig {
         minSdk = 26
