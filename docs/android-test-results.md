@@ -128,7 +128,7 @@ Connected result: `tests=1 failures=0` (2026-07-21 closing pass).
 ## Item 7 — HUD bar fix visual confirmation (2026-07-22)
 
 Instrumented: `HudVerificationInstrumentedTest` **PASS** on `emulator-5554`
-(xtrons AAOS). Fresh pulls under [`docs/images/hud/`](docs/images/hud/)
+(xtrons AAOS). Fresh pulls under [`docs/images/ (HUD gallery retired; see current map shots)`](docs/images/ (HUD gallery retired; see current map shots))
 (including `hud_map_top_bottom_only.png`).
 
 Status key: **fixed and visually confirmed** / **confirmed-broken** /
@@ -136,15 +136,15 @@ Status key: **fixed and visually confirmed** / **confirmed-broken** /
 
 | Claim | Status | Evidence |
 |---|---|---|
-| Collapsed by default (not stuck-open Map settings) | **fixed and visually confirmed** | [`hud_map_top_bottom_only.png`](docs/images/hud/hud_map_top_bottom_only.png) — single-line top (Map / Alt / N-up) + bottom; map settings closed |
+| Collapsed by default (not stuck-open Map settings) | **fixed and visually confirmed** | [`hud_map_top_bottom_only.png`](docs/images/ (HUD gallery retired; see current map shots)hud_map_top_bottom_only.png) — single-line top (Map / Alt / N-up) + bottom; map settings closed |
 | Bottom: break + ETA only (no `Turn --`, no Settings link) | **fixed and visually confirmed** | Same shot + apply shots; test asserts no `Turn --` |
 | Eco on bottom when active | **fixed and visually confirmed** | Green `ECO` on bottom bar in `hud_map_top_bottom_only.png` (42 strong-green pixels in HUD band) |
-| Eco absent when inactive | **fixed and visually confirmed** | [`hud_settings_eco_off.png`](docs/images/hud/hud_settings_eco_off.png) / [`hud_eco_off.png`](docs/images/hud/hud_eco_off.png) — eco switch off, 0 ECO green in HUD band |
-| Tap top → map settings; tap bottom → drive settings; Apply/Close collapses | **fixed and visually confirmed** | [`hud_rot_mode_compass.png`](docs/images/hud/hud_rot_mode_compass.png), [`hud_settings_open.png`](docs/images/hud/hud_settings_open.png), [`hud_after_break_hours_apply.png`](docs/images/hud/hud_after_break_hours_apply.png) |
+| Eco absent when inactive | **fixed and visually confirmed** | [`hud_settings_eco_off.png`](docs/images/ (HUD gallery retired; see current map shots)hud_settings_eco_off.png) / [`hud_eco_off.png`](docs/images/ (HUD gallery retired; see current map shots)hud_eco_off.png) — eco switch off, 0 ECO green in HUD band |
+| Tap top → map settings; tap bottom → drive settings; Apply/Close collapses | **fixed and visually confirmed** | [`hud_rot_mode_compass.png`](docs/images/ (HUD gallery retired; see current map shots)hud_rot_mode_compass.png), [`hud_settings_open.png`](docs/images/ (HUD gallery retired; see current map shots)hud_settings_open.png), [`hud_after_break_hours_apply.png`](docs/images/ (HUD gallery retired; see current map shots)hud_after_break_hours_apply.png) |
 | Tap map does nothing to sheets | **fixed and visually confirmed** (Item 9) | `HudVerificationInstrumentedTest#hud_map_tap_does_not_affect_settings_sheets` — map tap does not open/close/toggle sheets; pan still works |
 | One app zoom −/+ on bottom bar; AAOS `- 63 +` is climate | **fixed and visually confirmed** | App −/+ on bottom HUD; climate `- 63 +` in system bar (distinct position/style) |
 | Toast vs MapLibre attribution | **fixed and visually confirmed** (Item 8) | Was broken when toast sat bottom-left over attribution. Fixed: shared `status_toast` at **BottomEnd**. Do not treat older Item 7 screenshots as current status — see Item 8 evidence. |
-| Auto-zoom −/+ enabled styling consistent | **fixed and visually confirmed** | Map settings use matching `OutlinedButton` styling for `−`/`+`; [`hud_auto_zoom_preset.png`](docs/images/hud/hud_auto_zoom_preset.png) re-shot on SM-P613 (2026-08-20) |
+| Auto-zoom −/+ enabled styling consistent | **fixed and visually confirmed** | Map settings use matching `OutlinedButton` styling for `−`/`+`; [`hud_auto_zoom_preset.png`](docs/images/ (HUD gallery retired; see current map shots)hud_auto_zoom_preset.png) re-shot on SM-P613 (2026-08-20) |
 
 ### Collapsed bar heights vs Garmin reference
 
@@ -169,9 +169,9 @@ Instrumented: `HudVerificationInstrumentedTest` **PASS**.
 
 | Item | Before | After | Evidence |
 |---|---|---|---|
-| Status toast vs attribution | Toast in bottom column (bottom-left) covered MapLibre/OSM | Shared `status_toast` chip at **BottomEnd** (`bottom = 88.dp`) — all status strings | [`hud_status_toast_settings_applied.png`](docs/images/hud/hud_status_toast_settings_applied.png), [`hud_after_rest_mins_apply.png`](docs/images/hud/hud_after_rest_mins_apply.png) |
-| Eco indicator | Fell back to green **ECO** text (`leaf.svg` often missing after partial icon copy) | Rasterized `leaf.svg` via `eco-mode` / icon pipeline; no text fallback | [`hud_eco_leaf_on.png`](docs/images/hud/hud_eco_leaf_on.png) / [`hud_eco_leaf_off.png`](docs/images/hud/hud_eco_leaf_off.png) |
-| Settings sheets | **In-layout:** map sheet under top bar in scroll column; drive sheet stacked above bottom bar in bottom column | **Overlay:** both sheets are Box layers with `zIndex` above map + bars; bar positions unchanged | [`hud_settings_overlay.png`](docs/images/hud/hud_settings_overlay.png), [`hud_map_settings_overlay.png`](docs/images/hud/hud_map_settings_overlay.png) |
+| Status toast vs attribution | Toast in bottom column (bottom-left) covered MapLibre/OSM | Shared `status_toast` chip at **BottomEnd** (`bottom = 88.dp`) — all status strings | [`hud_status_toast_settings_applied.png`](docs/images/ (HUD gallery retired; see current map shots)hud_status_toast_settings_applied.png), [`hud_after_rest_mins_apply.png`](docs/images/ (HUD gallery retired; see current map shots)hud_after_rest_mins_apply.png) |
+| Eco indicator | Fell back to green **ECO** text (`leaf.svg` often missing after partial icon copy) | Rasterized `leaf.svg` via `eco-mode` / icon pipeline; no text fallback | [`hud_eco_leaf_on.png`](docs/images/ (HUD gallery retired; see current map shots)hud_eco_leaf_on.png) / [`hud_eco_leaf_off.png`](docs/images/ (HUD gallery retired; see current map shots)hud_eco_leaf_off.png) |
+| Settings sheets | **In-layout:** map sheet under top bar in scroll column; drive sheet stacked above bottom bar in bottom column | **Overlay:** both sheets are Box layers with `zIndex` above map + bars; bar positions unchanged | [`hud_settings_overlay.png`](docs/images/ (HUD gallery retired; see current map shots)hud_settings_overlay.png), [`hud_map_settings_overlay.png`](docs/images/ (HUD gallery retired; see current map shots)hud_map_settings_overlay.png) |
 
 Root causes fixed in code: recursive/`leaf.svg` refresh in `ensureIconsCopied`; toast `Alignment.BottomEnd`; sheets moved out of chrome columns.
 

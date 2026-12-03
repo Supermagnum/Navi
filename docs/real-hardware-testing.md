@@ -287,7 +287,7 @@ Report findings as: **matches emulator behavior**, **differs from emulator**
   during each menu interaction; screenshot before/after each apply action.
 
 HUD verification screenshots from the emulator baseline live under
-`docs/images/hud/`. The instrumented test is
+`docs/images/ (HUD gallery retired; see current map shots)`. The instrumented test is
 `HudVerificationInstrumentedTest`.
 
 ## 3. Routing behavior
@@ -376,7 +376,7 @@ Product how-to: [`map-marking-saved-places.md`](map-marking-saved-places.md).
 - **Set as From / Via / To** fills the corresponding field; **Save this place**
   appears under **Saved places** (distinct from **Saved routes**).
 - Select a saved place later as From / Via / To; Rename / Delete work.
-- Screenshot evidence may live under `docs/images/map-long-press/`.
+- Screenshot evidence may live under `docs/images/ (map-long-press gallery retired)`.
 
 ---
 
