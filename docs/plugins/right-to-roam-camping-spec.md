@@ -6,7 +6,7 @@ Compose suggestion list + settings (enable default OFF, residency unknown,
 professional driver), session-disable banner, host-side rendering only. Map pins
 via `camping-suggest` GeoJSON when results exist (list-first). Vehicle host data
 layers still not ingested (§6.1). Emulator captures:
-`docs/images/camping-5b/`.  
+`docs/images/ (camping-5b gallery retired)`.  
 **Path:** `docs/plugins/right-to-roam-camping-spec.md`  
 **Architecture:** WASM guest via `plugin-host` / `plugin-sdk` and capability-gated
 `HostApi` ([`plugins.md`](../plugins.md)). No new core routing; the plugin

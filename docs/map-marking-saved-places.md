@@ -6,7 +6,7 @@ Mark a point on the map with a **4-second touch-and-hold**, then set it as
 This is separate from **Saved routes**, which stores a full planned corridor
 (start, end, vias, profile). A **saved place** is only one named coordinate.
 
-Screenshots (SM-P613): [`images/map-long-press/`](images/map-long-press/).
+Screenshots (SM-P613): [`docs/images/ (map-long-press gallery retired)`](docs/images/ (map-long-press gallery retired)).
 
 ---
 

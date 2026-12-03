@@ -148,7 +148,18 @@ jobs:
           cache-read-only: false
 
       - name: ktlintCheck
-        run: ./gradlew :app:ktlintCheck --no-daemon
+        # Retry once on transient Maven/Google 429s during configuration.
+        run: |
+          set +e
+          ./gradlew :app:ktlintCheck --no-daemon
+          status=$?
+          if [ "$status" -ne 0 ]; then
+            echo "ktlintCheck failed (exit $status); retrying once after backoff"
+            sleep 30
+            ./gradlew :app:ktlintCheck --no-daemon
+            status=$?
+          fi
+          exit "$status"
 
       - name: JVM unit tests
         run: ./gradlew :app:testDebugUnitTest --no-daemon

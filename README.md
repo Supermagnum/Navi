@@ -951,47 +951,11 @@ itself — see [Known issues](#known-issues) and reproduce with
 
 # Screenshots
 
-Lead examples (Samsung Galaxy Tab S6 Lite **SM-P613** and route simulation):
+Real hardware only (Samsung Galaxy Tab S6 Lite **SM-P613**). Current gallery
+shots use live MWM catalog **261130** and English UI chrome.
 
-Landscape with optional **3D** hillshade (offline Protomaps + local terrain):
-
-![SM-P613 offline Protomaps + Mapterhorn DEM hillshade (landscape)](docs/images/Screenshot_20260731_123844.jpg)
-
-Hiking corridor Skolla → Rondvassbu (**SIMULATING**):
-
-![Skolla to Rondvassbu hike](docs/images/terrain/hike_eldabu_ramshogda_3d.png)
-
-GPS follow during simulation:
-
-![Follow while simulating](docs/images/follow_gps/01_simulating_follow.png)
-
-### Real hardware (SM-P613)
-
-Portrait, offline Ostlandet Protomaps, 3D off:
-
-![SM-P613 offline Protomaps 2D (portrait)](docs/images/Screenshot_20260731_123746.jpg)
-
-Offline Protomaps military landuse (muted red) and glacier fill, Rena / Gjende:
-
-![SM-P613 offline Protomaps military landuse at Rena (z12)](docs/images/military-glacier/offline_pm_military_rena_z12.png)
-
-![SM-P613 offline Protomaps glacier fill near Gjende (z12)](docs/images/military-glacier/offline_pm_glacier_gjende_z12.png)
-
-More zoom ladder shots: [`docs/images/military-glacier/`](docs/images/military-glacier/).
-Offline Protomaps also labels glacier **names** from ~z12 (`pois.kind=glacier`);
-online Liberty still has fill-only ice (upstream OpenMapTiles gap). Details:
-[`docs/map-styles.md`](docs/map-styles.md).
-
-Car head-unit testing is still open —
-[`docs/real-hardware-testing.md`](docs/real-hardware-testing.md).
-
-### More captures
-
-Idle HUD:
-
-![Idle both bars](docs/images/hud/hud_idle_both_bars.png)
-
-Espa (Falletvegen 11) → Folldal rutebilstasjon car route on SM-P613 with live MWM release **261130** (whole corridor visible; mock GPS at the start):
+Espa (Falletvegen 11) → Folldal rutebilstasjon car corridor (whole route visible;
+mock GPS at the start):
 
 ![Map flat](docs/images/map-flat.png)
 
@@ -1003,21 +967,19 @@ Espa (Falletvegen 11) → Folldal rutebilstasjon car route on SM-P613 with live 
 
 ![Map dark](docs/images/map-dark.png)
 
+Hiking `61.15619, 9.82965` → Haugseter fjellstue with unlocked/networked cabins
+and **3D** on:
+
+![Hiking to Haugseter fjellstue](docs/images/hiking-haugseter.png)
+
 CAT plugin with Hamlib dummy connected (green Dummy pill):
 
 ![CAT Hamlib dummy](docs/images/cat-hamlib-dummy.png)
 
-Follow / pan / Recenter / rotation:
+Car head-unit testing is still open —
+[`docs/real-hardware-testing.md`](docs/real-hardware-testing.md).
 
-![Follow while simulating](docs/images/follow_gps/01_simulating_follow.png)
-
-![After pan](docs/images/follow_gps/02_after_pan.png)
-
-![After Recenter](docs/images/follow_gps/05_after_recenter.png)
-
-![Rotation modes](docs/images/follow_gps/06_rotation_modes_ok.png)
-
-Full gallery: [`docs/pictures.md`](docs/pictures.md) (Norwegian:
+Full gallery notes: [`docs/pictures.md`](docs/pictures.md) (Norwegian:
 [`docs/bilder.md`](docs/bilder.md)).
 
 # Documents

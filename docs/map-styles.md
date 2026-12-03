@@ -112,8 +112,8 @@ washFrac≈0.090, creamFrac≈0.144, lum_std≈41.0, mode 116,108,92, GPU Adreno
 618). Offline Protomaps + local DEM also **PASS**
 (`OfflineDownloaded3dScreenshotTest`: demHitsOk=**18**, washFrac≈0.002,
 creamFrac≈0.70, lum_std≈16.3, elev sane, 512×512). Confirming shots:
-`docs/images/tmp/online_gjendebu_3d_gles_11135.png`,
-`docs/images/tmp/offline_downloaded_3d_gjendebu_gles_11135.png`. Prior **Vulkan**
+`local evidence captures (not kept in tree)online_gjendebu_3d_gles_11135.png`,
+`local evidence captures (not kept in tree)offline_downloaded_3d_gjendebu_gles_11135.png`. Prior **Vulkan**
 on the same device was **wash outstanding** (washFrac≈0.999).
 
 **Regression bisect:** **Earliest working Mapterhorn 3D** (adds
@@ -122,14 +122,14 @@ opt-in 3D basemap toggle…*, MapLibre **`android-sdk-vulkan` 11.8.8**). Checked
 out in worktree `/tmp/navi-first-3d` (main WIP untouched). SM-P613 online
 Liberty + remote TileJSON at Gjendebu (61.493, 8.351, z12, pitch 50°, airplane
 off): **wash from day one** —
-`docs/images/tmp/sm_p613_first_3d_6327e8f_online_3d.png`, washFrac≈**0.999**,
+`local evidence captures (not kept in tree)sm_p613_first_3d_6327e8f_online_3d.png`, washFrac≈**0.999**,
 creamFrac≈**0**, mode **88,80,60**, lum_std≈**3.1**, terrain attached. **Do
 not** bisect **`6327e8f..03a3fc3`** for SM-P613 wash; treat as **device /
 Vulkan hillshade** (or upstream), not a Navi regression since first 3D.
 
 Gallery baseline **7c50728** is also **not** good on SM-P613 (online wash at
 **11.8.8**). Emulator-good tip **`03a3fc3`** on SM-P613 already washes
-(`docs/images/tmp/sm_p613_base_03a3fc3_online_3d.png`, washFrac≈0.998). WIP
+(`local evidence captures (not kept in tree)sm_p613_base_03a3fc3_online_3d.png`, washFrac≈0.998). WIP
 diff vs **`03a3fc3`** is **not** the SM-P613 hillshade root cause.
 
 **GLES A/B (commit `6327e8f`, SM-P613, airplane off):** Throwaway worktree
@@ -137,10 +137,10 @@ diff vs **`03a3fc3`** is **not** the SM-P613 hillshade root cause.
 (GLES) instead of `android-sdk-vulkan:11.8.8`; no other app init changes
 (`MapLibre.getInstance` unchanged). Online Liberty + remote Mapterhorn at
 Gjendebu (61.493, 8.351, z12, pitch ~50°, 3D on):
-`docs/images/tmp/sm_p613_gles_6327e8f_online_3d.png` — washFrac≈**0.09**,
+`local evidence captures (not kept in tree)sm_p613_gles_6327e8f_online_3d.png` — washFrac≈**0.09**,
 creamFrac≈**0.15**, mode **116,108,92**, lum_std≈**41.3**, terrain attached.
 Same scene on **Vulkan** at this commit:
-`docs/images/tmp/sm_p613_first_3d_6327e8f_online_3d.png` — washFrac≈**0.999**,
+`local evidence captures (not kept in tree)sm_p613_first_3d_6327e8f_online_3d.png` — washFrac≈**0.999**,
 creamFrac≈**0**, mode **88,80,60**, lum_std≈**3.1**. **Render stability (GLES on
 SM-P613):** ~2 min instrumented stress (bearing 0–315°, 3D on/off cycles,
 `BearingCrashIsolationTest`) — **no** FATAL, SIGSEGV, or RenderThread tombstone;
@@ -604,7 +604,7 @@ Two failed style guesses were data/schema limits on Liberty, not wrong filters.
 
 Instrumented ladder (`FarmLabelZoomScreenshotTest`) on offline Ostlandet
 PMTiles, camera on Dystingbo (`60.8022727, 11.1389560`), 3D off. Screenshots
-under `docs/images/tmp/farm_zoom/` (local evidence; not required in CI).
+under `local evidence captures (not kept in tree)farm_zoom/` (local evidence; not required in CI).
 
 | Camera zoom | “Dystingbo” visible? |
 |---|---|
@@ -648,7 +648,7 @@ On offline Protomaps (Ostlandet extract), Lake Mjøsa / Hamar at camera zoom
 ~10–11 showed **malformed water**: triangular/trapezoidal blue shards across
 land, tile-aligned missing lake sections, and flooded inland areas. Online
 Liberty at the same coordinates looked correct. This was visible in settled
-framebuffer captures of the interactive map (`docs/images/tmp/water_live/`),
+framebuffer captures of the interactive map (`local evidence captures (not kept in tree)water_live/`),
 not only mid-composite test artifacts.
 
 At zoom ~13 (historically overzoom from an extract maxzoom 12; native z13 with
@@ -680,7 +680,7 @@ In `app/src/main/assets/map-styles/protomaps-light/style.template.json`:
   multi-part rivers the old LineString-only filter skipped)
 
 After the filter, mid-zoom offline water matches lake shorelines again
-(`docs/images/tmp/water_live_after/`). Soft shoreline fringes in **captures**
+(`local evidence captures (not kept in tree)water_live_after/`). Soft shoreline fringes in **captures**
 may still appear; treat those under the fringe section above, not as a
 regression of this fix.
 
@@ -708,7 +708,7 @@ adds a teal dashed `landcover_ice_outline` for edge visibility.
 
 Evidence: `MilitaryGlacierLanduseScreenshotTest` (Rena leir way `962221904`;
 Gjende glacier way `380644665`). On-device captures (SM-P613):
-`docs/images/military-glacier/` (`offline_pm_military_rena_z{8,10,12}.png`,
+`docs/images/ (military/glacier gallery retired)` (`offline_pm_military_rena_z{8,10,12}.png`,
 `offline_pm_glacier_gjende_z{8,10,12}.png`, `…_z12_3d.png`, plus Liberty
 baselines).
 
