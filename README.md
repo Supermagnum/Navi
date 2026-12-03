@@ -995,7 +995,7 @@ Espa (Falletvegen 11) → Folldal rutebilstasjon car route on SM-P613 with live 
 
 ![Map flat](docs/images/map-flat.png)
 
-![Map tilt 45°](docs/images/map-tilt.png)
+![Map tilt 60°](docs/images/map-tilt.png)
 
 ![Map contours](docs/images/map-contours.png)
 

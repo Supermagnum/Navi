@@ -62,7 +62,7 @@ e-bike overlays) so the corridor is visible.
 | Ådalsbruk / Løten loop (simulator + turn instructions), simulating | ![Løten loop](images/route_adalsbruk_loten_loop.png) |
 | Same Løten loop (legacy `route_map.png` slot) | ![Route overlay](images/route_map.png) |
 | Espa → Folldal, flat (MWM 261130) | ![Map flat](images/map-flat.png) |
-| Espa → Folldal, tilt 45° | ![Map tilt](images/map-tilt.png) |
+| Espa → Folldal, tilt 60° | ![Map tilt](images/map-tilt.png) |
 | Espa → Folldal, contours on | ![Map contours](images/map-contours.png) |
 | Espa → Folldal, 3D hillshade | ![Map 3D](images/map-3d.png) |
 | Espa → Folldal, dark / night | ![Map dark](images/map-dark.png) |

@@ -562,7 +562,7 @@ Espa (Falletvegen 11) → Folldal rutebilstasjon, bilrute på SM-P613 med MWM **
 
 ![Kart flatt](images/map-flat.png)
 
-![Kart tilt 45°](images/map-tilt.png)
+![Kart tilt 60°](images/map-tilt.png)
 
 ![Kart høydekurver](images/map-contours.png)
 

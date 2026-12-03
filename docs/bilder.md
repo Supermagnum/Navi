@@ -61,7 +61,7 @@ fot / elsykkel) slik at korridoren synes.
 | Ådalsbruk / Løten-løkke (simulator + svinginstruks), SIMULATING | ![Løten](images/route_adalsbruk_loten_loop.png) |
 | Samme Løten-løkke (eldre `route_map.png`-plass) | ![Ruteoverlegg](images/route_map.png) |
 | Espa → Folldal, flatt (MWM 261130) | ![Kart flatt](images/map-flat.png) |
-| Espa → Folldal, tilt 45° | ![Kart tilt](images/map-tilt.png) |
+| Espa → Folldal, tilt 60° | ![Kart tilt](images/map-tilt.png) |
 | Espa → Folldal, høydekurver | ![Kart kurver](images/map-contours.png) |
 | Espa → Folldal, 3D-skyggerelieff | ![Kart 3D](images/map-3d.png) |
 | Espa → Folldal, mørk / natt | ![Kart mørk](images/map-dark.png) |
