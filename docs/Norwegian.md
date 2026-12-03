@@ -529,50 +529,31 @@ bygging i bakgrunnen, og arbeidspooler som lar UI få plass. Mer:
 
 # Skjermbilder
 
-Hovedeksempler (Samsung Galaxy Tab S6 Lite **SM-P613** og rutesimulering):
+Ekte maskinvare (Samsung Galaxy Tab S6 Lite **SM-P613**). Gjeldende galleri
+bruker MWM-katalog **261130** og engelsk UI.
 
-Landskap med valgfri **3D**-skygge (frakoblet Protomaps + lokalt terreng):
+Espa (Falletvegen 11) → Folldal rutebilstasjon (hele korridoren synlig):
 
-![SM-P613 frakoblet Protomaps + Mapterhorn DEM-hillshade (landskap)](images/Screenshot_20260731_123844.jpg)
+![Kart flatt](images/map-flat.png)
 
-Fotturkorridor Skolla → Rondvassbu (**SIMULATING**):
+![Kart tilt 60°](images/map-tilt.png)
 
-![Skolla til Rondvassbu](images/terrain/hike_eldabu_ramshogda_3d.png)
+![Kart høydekurver](images/map-contours.png)
 
-GPS-følge under simulering:
+![Kart 3D](images/map-3d.png)
 
-![Følge under simulering](images/follow_gps/01_simulating_follow.png)
+![Kart mørk](images/map-dark.png)
 
-### Ekte maskinvare (SM-P613)
+Fot `61.15619, 9.82965` → Haugseter fjellstue (ulåste/nettverkshytter + **3D**):
 
-Portrett, frakoblet Østlandet-Protomaps, 3D av:
+![Fot til Haugseter fjellstue](images/hiking-haugseter.png)
 
-![SM-P613 frakoblet Protomaps 2D (portrett)](images/Screenshot_20260731_123746.jpg)
+CAT med Hamlib dummy (grønn Dummy-pill):
+
+![CAT Hamlib dummy](images/cat-hamlib-dummy.png)
 
 Testing på bilskjerm er fortsatt åpen —
 [`real-hardware-testing.md`](real-hardware-testing.md).
-
-### Flere bilder
-
-Idle HUD:
-
-![Idle begge linjer](images/hud/hud_idle_both_bars.png)
-
-Karttilt 45° (3D av / på):
-
-![45° tilt, 3D av](images/tilt45_3d_off.png)
-
-![45° tilt, 3D på](images/tilt45_3d_on.png)
-
-Følge / pan / Recenter / rotasjon:
-
-![Følge under simulering](images/follow_gps/01_simulating_follow.png)
-
-![Etter pan](images/follow_gps/02_after_pan.png)
-
-![Etter Recenter](images/follow_gps/05_after_recenter.png)
-
-![Rotasjonsmodi](images/follow_gps/06_rotation_modes_ok.png)
 
 Fullt galleri: [`bilder.md`](bilder.md) (engelsk:
 [`pictures.md`](pictures.md)).

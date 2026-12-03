@@ -37,15 +37,21 @@ val naviAbis: List<String> =
 
 android {
     namespace = "no.navi.app"
-    compileSdk = 37
+    // Compose BOM 2026.11.01 (Compose 1.13) requires compileSdk 37.1+.
+    compileSdk {
+        version =
+            release(37) {
+                minorApiLevel = 2
+            }
+    }
 
     defaultConfig {
         applicationId = "no.navi.app"
         minSdk = 26
         targetSdk = 36
         // F-Droid: bump versionCode for each tagged release.
-        versionCode = 47
-        versionName = "0.5.12-beta"
+        versionCode = 48
+        versionName = "0.5.13-beta"
         testInstrumentationRunner = "no.navi.app.NaviAndroidTestRunner"
         // Phase 8 / G4: MWM client always ON (no classic MapLibre / `.rkyv` product path).
         buildConfigField("boolean", "MWM_CLIENT_ENABLED", "true")
@@ -243,7 +249,7 @@ android {
 }
 
 dependencies {
-    val composeBom = platform("androidx.compose:compose-bom:2026.09.00")
+    val composeBom = platform("androidx.compose:compose-bom:2026.11.01")
     implementation(composeBom)
     androidTestImplementation(composeBom)
 
@@ -256,10 +262,10 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
     // NR01 named-route stubs are zstd section bodies inside `{leaf}.navi-sidecar.v1.zst`.
-    implementation("com.github.luben:zstd-jni:1.5.7-28")
+    implementation("com.github.luben:zstd-jni:1.6.0-1")
     implementation("net.java.dev.jna:jna:5.19.1@aar")
     // MapLibre still packaged until Phase 8 deletion completes (dead on MWM-only path).
-    implementation("org.maplibre.gl:android-sdk:13.7.1")
+    implementation("org.maplibre.gl:android-sdk:13.8.0")
     // CoMaps drape (Java/res/assets of the pinned checkout, no CMake): see comaps-sdk/.
     if (rootProject.findProject(":comaps-sdk") != null) {
         implementation(project(":comaps-sdk"))
@@ -276,7 +282,7 @@ dependencies {
     // androidx.test 1.7 / Espresso 3.7: API 37 removes InputManager.getInstance();
     // Espresso 3.6.1 still reflected it (Compose ui-test → Espresso.onIdle crash).
     // Release notes (Espresso 3.7.0, 2025-07-30): use getSystemService instead.
-    // App compileSdk/targetSdk stay 36 — device API 37 only needs newer *test* libs.
+    // targetSdk stays 36; compileSdk is 37.2. Device API 37 still needs these *test* libs.
     androidTestImplementation("androidx.test.ext:junit:1.3.0")
     androidTestImplementation("androidx.test:runner:1.7.0")
     androidTestImplementation("androidx.test:rules:1.7.0")

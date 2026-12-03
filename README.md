@@ -11,6 +11,65 @@ It is written in rust,so as many as standard crates are used. The AI assistant h
 The crates used in the project is listed here:
 https://github.com/Supermagnum/Navi/blob/dev/docs/crates.md
 
+## Table of contents
+
+1. [What this is](#what-this-is)
+2. [Support Navi](#support-navi)
+3. [F-Droid](#f-droid)
+4. [Features](#features)
+   - [What you need to download](#what-you-need-to-download)
+   - [Pack coverage (countries and subregions)](docs/coverage.md)
+   - [Indexing (background after download)](#indexing-background-after-download)
+   - [Leaving a downloaded region](#leaving-a-downloaded-region)
+   - [Why route planning can take a while](#why-route-planning-can-take-a-while)
+   - [How to use](#how-to-use)
+   - [How features work](#how-features-work)
+5. [Settings](#settings)
+6. [Break timer vs trip ETA](#break-timer-vs-trip-eta)
+7. [Routing safety](#routing-safety)
+8. [Minimum hardware and storage](#minimum-hardware-and-storage)
+9. [Screenshots](#screenshots)
+10. [Documents](#documents)
+11. [Code inspection / CI tests](#code-inspection--ci-tests)
+12. [Plugins](#plugins)
+    - [i18n / UI languages](docs/plugins/i18n-translation-spec.md) — not implemented
+    - [Right-to-roam camping](docs/plugins/right-to-roam-camping-spec.md) — implemented (opt-in; purple map pins)
+    - [Safety resupply](docs/plugins/safety-resupply.md) — not implemented
+    - [Traffic information](docs/plugins/traffic-information.md) — not implemented (research)
+    - [DATEX road situations](docs/plugins/datex-plugin.md) — implemented (opt-in, Norway/NPRA)
+    - [DATEX NPRA client](docs/plugins/datex-npra-client.md) — not implemented (legacy sketch; unused by APK)
+    - [Weather overlay](docs/plugins/weather-plugin.md) — implemented (opt-in)
+    - [Weather icons reference](docs/plugins/weather-icons-reference.md) — reference (assets shipped with weather)
+    - [External dashboards / clusters / head units (USB)](docs/external-dashboards-clusters.md) — OpenCluster / DevDash / FIS-Display / Kuksa / AGL links + setup example
+    - [Instrument cluster (AGL) spec](docs/plugins/instrument-cluster-agl-spec.md) — complete (USB AOA / JSON-UDP / Kuksa TCP bridge)
+    - [Animated icons](docs/plugins/animated-icons-spec.md) — not implemented
+    - [CAT radio plugin](#cat-radio-plugin) — implemented (opt-in; Hamlib + Benshi; never transmits)
+    - [CAT radio control](docs/CAT.md) — full spec
+    - [CATS WASM guest](plugins/CATS-plugin/) — implemented (opt-in; wasmtime auto-tune / network follow)
+    - [CAT test report](docs/CAT-test-report.md) — CI / emulator / hardware evidence
+    - [APRS](docs/APRS.md) — not implemented (station display + range exist; RF decode / ignored callsign planned)
+    - [Custom alert sounds](docs/plugins/custom-alert-sounds-spec.md) — not implemented
+    - [Horse trekking](docs/plugins/horse-trekking-spec.md) — not implemented
+    - [Adaptive speed warning](docs/plugins/adaptive-speed-warning-spec.md) — not implemented
+    - [Nearby attractions (POI look-ahead)](docs/plugins/poi-lookahead-cone-spec.md) — implemented (opt-in)
+    - [IMU (pitch / tilt / compass, mount calibration)](docs/plugins/imu-plugin.md) — implemented (opt-in; Map / Tools → Plugins)
+    - [LoRa convoy](docs/plugins/lora-convoy-spec.md) — not implemented
+    - [Voice guidance (turn-by-turn)](docs/voice-guidance.md) — not implemented
+    - [Voice command](docs/plugins/voice-command.md) — not implemented
+    - [Icons (where they live)](#icons-where-they-live) — documentation (assets in-repo)
+13. [Coding standards and contributing](#coding-standards-and-contributing)
+14. [Building and installing](#building-and-installing)
+    - [F-Droid](#f-droid)
+    - [Install a prebuilt APK](#install-a-prebuilt-apk)
+    - [Release build (APK / AAB)](#release-build-apk--aab)
+15. [Where the map data comes from](#where-the-map-data-comes-from)
+16. [Known issues](#known-issues)
+17. [TODO](#todo)
+
+More detail lives in linked docs (architecture, truck rest rules, map styles,
+debugging, and so on). To contribute, start with
+[`docs/CONTRIBUTING.md`](docs/CONTRIBUTING.md): fork from **`dev`**, GitHub
+basics, and what to work on.
 
 # NOTE !
 
@@ -152,66 +211,6 @@ guide: how to **fork the repo and work on `dev`** (not `main`), basic GitHub
 usage (clone your fork, sync with upstream, open a pull request against
 `dev`), and which kinds of help are useful. Hardware testers can follow the
 checklist above and file an issue; you do not need to write code.
-
-## Table of contents
-
-1. [What this is](#what-this-is)
-2. [Support Navi](#support-navi)
-3. [F-Droid](#f-droid)
-4. [Features](#features)
-   - [What you need to download](#what-you-need-to-download)
-   - [Pack coverage (countries and subregions)](docs/coverage.md)
-   - [Indexing (background after download)](#indexing-background-after-download)
-   - [Leaving a downloaded region](#leaving-a-downloaded-region)
-   - [Why route planning can take a while](#why-route-planning-can-take-a-while)
-   - [How to use](#how-to-use)
-   - [How features work](#how-features-work)
-5. [Settings](#settings)
-6. [Break timer vs trip ETA](#break-timer-vs-trip-eta)
-7. [Routing safety](#routing-safety)
-8. [Minimum hardware and storage](#minimum-hardware-and-storage)
-9. [Screenshots](#screenshots)
-10. [Documents](#documents)
-11. [Code inspection / CI tests](#code-inspection--ci-tests)
-12. [Plugins](#plugins)
-    - [i18n / UI languages](docs/plugins/i18n-translation-spec.md) — not implemented
-    - [Right-to-roam camping](docs/plugins/right-to-roam-camping-spec.md) — implemented (opt-in; purple map pins)
-    - [Safety resupply](docs/plugins/safety-resupply.md) — not implemented
-    - [Traffic information](docs/plugins/traffic-information.md) — not implemented (research)
-    - [DATEX road situations](docs/plugins/datex-plugin.md) — implemented (opt-in, Norway/NPRA)
-    - [DATEX NPRA client](docs/plugins/datex-npra-client.md) — not implemented (legacy sketch; unused by APK)
-    - [Weather overlay](docs/plugins/weather-plugin.md) — implemented (opt-in)
-    - [Weather icons reference](docs/plugins/weather-icons-reference.md) — reference (assets shipped with weather)
-    - [External dashboards / clusters / head units (USB)](docs/external-dashboards-clusters.md) — OpenCluster / DevDash / FIS-Display / Kuksa / AGL links + setup example
-    - [Instrument cluster (AGL) spec](docs/plugins/instrument-cluster-agl-spec.md) — complete (USB AOA / JSON-UDP / Kuksa TCP bridge)
-    - [Animated icons](docs/plugins/animated-icons-spec.md) — not implemented
-    - [CAT radio plugin](#cat-radio-plugin) — implemented (opt-in; Hamlib + Benshi; never transmits)
-    - [CAT radio control](docs/CAT.md) — full spec
-    - [CATS WASM guest](plugins/CATS-plugin/) — implemented (opt-in; wasmtime auto-tune / network follow)
-    - [CAT test report](docs/CAT-test-report.md) — CI / emulator / hardware evidence
-    - [APRS](docs/APRS.md) — not implemented (station display + range exist; RF decode / ignored callsign planned)
-    - [Custom alert sounds](docs/plugins/custom-alert-sounds-spec.md) — not implemented
-    - [Horse trekking](docs/plugins/horse-trekking-spec.md) — not implemented
-    - [Adaptive speed warning](docs/plugins/adaptive-speed-warning-spec.md) — not implemented
-    - [Nearby attractions (POI look-ahead)](docs/plugins/poi-lookahead-cone-spec.md) — implemented (opt-in)
-    - [IMU (pitch / tilt / compass, mount calibration)](docs/plugins/imu-plugin.md) — implemented (opt-in; Map / Tools → Plugins)
-    - [LoRa convoy](docs/plugins/lora-convoy-spec.md) — not implemented
-    - [Voice guidance (turn-by-turn)](docs/voice-guidance.md) — not implemented
-    - [Voice command](docs/plugins/voice-command.md) — not implemented
-    - [Icons (where they live)](#icons-where-they-live) — documentation (assets in-repo)
-13. [Coding standards and contributing](#coding-standards-and-contributing)
-14. [Building and installing](#building-and-installing)
-    - [F-Droid](#f-droid)
-    - [Install a prebuilt APK](#install-a-prebuilt-apk)
-    - [Release build (APK / AAB)](#release-build-apk--aab)
-15. [Where the map data comes from](#where-the-map-data-comes-from)
-16. [Known issues](#known-issues)
-17. [TODO](#todo)
-
-More detail lives in linked docs (architecture, truck rest rules, map styles,
-debugging, and so on). To contribute, start with
-[`docs/CONTRIBUTING.md`](docs/CONTRIBUTING.md): fork from **`dev`**, GitHub
-basics, and what to work on.
 
 # What this is
 
@@ -951,63 +950,35 @@ itself — see [Known issues](#known-issues) and reproduce with
 
 # Screenshots
 
-Lead examples (Samsung Galaxy Tab S6 Lite **SM-P613** and route simulation):
+Real hardware only (Samsung Galaxy Tab S6 Lite **SM-P613**). Current gallery
+shots use live MWM catalog **261130** and English UI chrome.
 
-Landscape with optional **3D** hillshade (offline Protomaps + local terrain):
+Espa (Falletvegen 11) → Folldal rutebilstasjon car corridor (whole route visible;
+mock GPS at the start):
 
-![SM-P613 offline Protomaps + Mapterhorn DEM hillshade (landscape)](docs/images/Screenshot_20260731_123844.jpg)
+![Map flat](docs/images/map-flat.png)
 
-Hiking corridor Skolla → Rondvassbu (**SIMULATING**):
+![Map tilt 60°](docs/images/map-tilt.png)
 
-![Skolla to Rondvassbu hike](docs/images/terrain/hike_eldabu_ramshogda_3d.png)
+![Map contours](docs/images/map-contours.png)
 
-GPS follow during simulation:
+![Map 3D hillshade](docs/images/map-3d.png)
 
-![Follow while simulating](docs/images/follow_gps/01_simulating_follow.png)
+![Map dark](docs/images/map-dark.png)
 
-### Real hardware (SM-P613)
+Hiking `61.15619, 9.82965` → Haugseter fjellstue with unlocked/networked cabins
+and **3D** on:
 
-Portrait, offline Ostlandet Protomaps, 3D off:
+![Hiking to Haugseter fjellstue](docs/images/hiking-haugseter.png)
 
-![SM-P613 offline Protomaps 2D (portrait)](docs/images/Screenshot_20260731_123746.jpg)
+CAT plugin with Hamlib dummy connected (green Dummy pill):
 
-Offline Protomaps military landuse (muted red) and glacier fill, Rena / Gjende:
-
-![SM-P613 offline Protomaps military landuse at Rena (z12)](docs/images/military-glacier/offline_pm_military_rena_z12.png)
-
-![SM-P613 offline Protomaps glacier fill near Gjende (z12)](docs/images/military-glacier/offline_pm_glacier_gjende_z12.png)
-
-More zoom ladder shots: [`docs/images/military-glacier/`](docs/images/military-glacier/).
-Offline Protomaps also labels glacier **names** from ~z12 (`pois.kind=glacier`);
-online Liberty still has fill-only ice (upstream OpenMapTiles gap). Details:
-[`docs/map-styles.md`](docs/map-styles.md).
+![CAT Hamlib dummy](docs/images/cat-hamlib-dummy.png)
 
 Car head-unit testing is still open —
 [`docs/real-hardware-testing.md`](docs/real-hardware-testing.md).
 
-### More captures
-
-Idle HUD:
-
-![Idle both bars](docs/images/hud/hud_idle_both_bars.png)
-
-Map tilt 45° (3D off / on):
-
-![45° tilt, 3D off](docs/images/tilt45_3d_off.png)
-
-![45° tilt, 3D on](docs/images/tilt45_3d_on.png)
-
-Follow / pan / Recenter / rotation:
-
-![Follow while simulating](docs/images/follow_gps/01_simulating_follow.png)
-
-![After pan](docs/images/follow_gps/02_after_pan.png)
-
-![After Recenter](docs/images/follow_gps/05_after_recenter.png)
-
-![Rotation modes](docs/images/follow_gps/06_rotation_modes_ok.png)
-
-Full gallery: [`docs/pictures.md`](docs/pictures.md) (Norwegian:
+Full gallery notes: [`docs/pictures.md`](docs/pictures.md) (Norwegian:
 [`docs/bilder.md`](docs/bilder.md)).
 
 # Documents
@@ -1123,16 +1094,19 @@ Licence sentence on the toggle (exact copy):
 
 - **Hamlib backend:** automated tests with the Hamlib dummy rig (model 1) on
   desktop (**Hamlib 4.7.0**) and the Android emulator (**Hamlib 4.7.2**, guest
-  6 cores — emulator maximum). Verified: Espa→Dombås / Espa→Litjfossen switch
-  order for LA5MR, Standalone, and auto (unplanned and planned-route), named
-  model pills with green connected state, read-back fields (`get_freq`,
-  shift/offset, CTCSS/DCS), 60 s hysteresis, VFO 2 untouched, 1750 Hz handling
-  (CTCSS off, no burst call), mid-replay Disconnect (`OK: disconnected`, no
-  crash), empty drop-folder Update after fixture cleanup.
+  6 cores — emulator maximum). Also verified on a **Samsung Galaxy Tab S6 Lite
+  (SM-P613)** with Hamlib dummy (`rigctld -m 1`) connected over TCP (green
+  Dummy pill). Verified: Espa→Dombås / Espa→Litjfossen switch order for LA5MR,
+  Standalone, and auto (unplanned and planned-route), named model pills with
+  green connected state, read-back fields (`get_freq`, shift/offset,
+  CTCSS/DCS), 60 s hysteresis, VFO 2 untouched, 1750 Hz handling (CTCSS off, no
+  burst call), mid-replay Disconnect (`OK: disconnected`, no crash), empty
+  drop-folder Update after fixture cleanup.
 - **Real Hamlib radios:** not tested.
 - **VGC VR-N76 and similar Benshi-protocol radios (Bluetooth):** no automated
-  test; VR-N76 tested manually over Bluetooth by the maintainer (5 s VFO A
-  stepping on Espa→Dombås and Espa→Litjfossen); other Benshi radios not tested.
+  test; native Bluetooth **VR-N76** tested manually on a Samsung tablet
+  (SM-P613) by the maintainer (5 s VFO A stepping on Espa→Dombås and
+  Espa→Litjfossen); other Benshi radios not tested.
 - 1750 Hz burst repeaters: the app tunes them but never sends the burst; the
   user does that manually.
 - Consensus relocation: the published OSM bundle has no structure tags, so in

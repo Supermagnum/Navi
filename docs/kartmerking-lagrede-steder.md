@@ -7,7 +7,7 @@ Dette er noe annet enn **Lagrede ruter**, som lagrer en hel planlagt korridor.
 Et **lagret sted** er bare ett koordinat med navn.
 
 Engelsk versjon (kanonisk): [`map-marking-saved-places.md`](map-marking-saved-places.md).
-Skjermbilder (SM-P613): [`images/map-long-press/`](images/map-long-press/).
+Skjermbilder (SM-P613): [`docs/images/ (map-long-press gallery retired)`](docs/images/ (map-long-press gallery retired)).
 
 ---
 

@@ -7,7 +7,7 @@ rebuild the APK.
 
 Reference screenshot (map + bars only): see the
 [README Screenshots section](../README.md#screenshots)
-(`docs/images/hud/hud_idle_both_bars.png`).
+(`docs/images/ (HUD gallery retired; see current map shots)hud_idle_both_bars.png`).
 
 ## Collapsed vs expanded (default behaviour)
 
@@ -76,7 +76,7 @@ collapsed `heightIn(min = …)` floors and the future approach box — size by
 content first.
 
 **Measured on emulator (2026-07-22)** from
-`docs/images/hud/hud_idle_both_bars.png` (1280×720): collapsed top
+`docs/images/ (HUD gallery retired; see current map shots)hud_idle_both_bars.png` (1280×720): collapsed top
 **6.67%** (48 px), collapsed bottom **8.89%** (64 px). See
 [`android-test-results.md`](android-test-results.md) for historical toast / leaf
 notes.
@@ -294,7 +294,7 @@ larger `bodySmall` / `titleMedium` / `labelLarge`, or pass explicit
 ## After you change layout
 
 1. Rebuild/install: see [`android-build.md`](android-build.md).
-2. Re-run `HudVerificationInstrumentedTest` so `docs/images/hud/` shots match.
+2. Re-run `HudVerificationInstrumentedTest` so `docs/images/ (HUD gallery retired; see current map shots)` shots match.
 3. Check on a real head unit — AAOS system bars differ from the emulator;
    bottom padding (`88.dp` tools lift, bottom `Column` padding) usually needs
    the most tuning ([`real-hardware-testing.md`](real-hardware-testing.md)).
