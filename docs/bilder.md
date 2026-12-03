@@ -30,7 +30,9 @@ Idle HUD og Skolla → Rondvassbu-oversikt også i
 (`docs/images/hud/hud_idle_both_bars.png`,
 `docs/images/terrain/hike_eldabu_ramshogda_3d.png`).
 Kaldstart-splash (rødt open-app-merke): `docs/images/splash_open_app.png`.
-45° tilt (Løten-løkke): `tilt45_3d_off.png`, `tilt45_3d_on.png`.
+Espa → Folldal bilkorridor (SM-P613, MWM **261130**): `map-flat.png`,
+`map-tilt.png`, `map-contours.png`, `map-3d.png`, `map-dark.png`.
+CAT Hamlib dummy: `cat-hamlib-dummy.png`.
 GPS follow / Recenter (alle med **SIMULATING**): `follow_gps/01` … `06`.
 Nåværende gate UTF-8:
 `hud_current_street_mjosevegen.png` (ø), `hud_current_street_trollaas.png` (å),
@@ -58,10 +60,12 @@ fot / elsykkel) slik at korridoren synes.
 | Ringebu / Venabygdsfjellet (elsykkel-stigning), SIMULATING | ![Elsykkel](images/route_venabygdsfjellet_ebike.png) |
 | Ådalsbruk / Løten-løkke (simulator + svinginstruks), SIMULATING | ![Løten](images/route_adalsbruk_loten_loop.png) |
 | Samme Løten-løkke (eldre `route_map.png`-plass) | ![Ruteoverlegg](images/route_map.png) |
-| Finnstad → Søndre Ommang → Rosenlund, 3D på, SIMULATING | ![Rute 3D](images/finnstad_sondre_ommang_3d.png) |
-| Finnstad → Søndre Ommang → Rosenlund, flatt, SIMULATING | ![Rute flat](images/finnstad_sondre_ommang_flat.png) |
-| 45° tilt, 3D av, SIMULATING (Løten) | ![45° tilt 3D av](images/tilt45_3d_off.png) |
-| 45° tilt, 3D på, SIMULATING (Løten) | ![45° tilt 3D på](images/tilt45_3d_on.png) |
+| Espa → Folldal, flatt (MWM 261130) | ![Kart flatt](images/map-flat.png) |
+| Espa → Folldal, tilt 45° | ![Kart tilt](images/map-tilt.png) |
+| Espa → Folldal, høydekurver | ![Kart kurver](images/map-contours.png) |
+| Espa → Folldal, 3D-skyggerelieff | ![Kart 3D](images/map-3d.png) |
+| Espa → Folldal, mørk / natt | ![Kart mørk](images/map-dark.png) |
+| CAT Hamlib dummy tilkoblet | ![CAT dummy](images/cat-hamlib-dummy.png) |
 
 ## Enkeltpunkter (tastatur fly-til)
 

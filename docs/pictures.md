@@ -26,8 +26,9 @@ Idle HUD bars and the Skolla → Rondvassbu hike overview also appear in the
 Cold-start splash (red open-app mark, Splash Screen API):
 `docs/images/splash_open_app.png` (SM-P613; hold with
 `am start … --ez navi_keep_splash true`).
-Map tilt at 45° (3D off / 3D on) on the Ådalsbruk / Løten loop:
-`docs/images/tilt45_3d_off.png`, `docs/images/tilt45_3d_on.png`.
+Espa → Folldal car corridor (SM-P613, MWM **261130**): `docs/images/map-flat.png`,
+`map-tilt.png`, `map-contours.png`, `map-3d.png`, `map-dark.png`.
+CAT Hamlib dummy (green Dummy pill): `docs/images/cat-hamlib-dummy.png`.
 GPS follow / Recenter / rotation evidence (all with **SIMULATING** on the Løten
 loop): `docs/images/follow_gps/01_simulating_follow.png` …
 `06_rotation_modes_ok.png`.
@@ -60,10 +61,12 @@ e-bike overlays) so the corridor is visible.
 
 | Ådalsbruk / Løten loop (simulator + turn instructions), simulating | ![Løten loop](images/route_adalsbruk_loten_loop.png) |
 | Same Løten loop (legacy `route_map.png` slot) | ![Route overlay](images/route_map.png) |
-| Finnstad → Søndre Ommang → Rosenlund, 3D on, simulating | ![Route 3D](images/finnstad_sondre_ommang_3d.png) |
-| Finnstad → Søndre Ommang → Rosenlund, flat, simulating | ![Route flat](images/finnstad_sondre_ommang_flat.png) |
-| 45° tilt, 3D off, simulating (Løten loop) | ![45° tilt 3D off](images/tilt45_3d_off.png) |
-| 45° tilt, 3D on, simulating (Løten loop) | ![45° tilt 3D on](images/tilt45_3d_on.png) |
+| Espa → Folldal, flat (MWM 261130) | ![Map flat](images/map-flat.png) |
+| Espa → Folldal, tilt 45° | ![Map tilt](images/map-tilt.png) |
+| Espa → Folldal, contours on | ![Map contours](images/map-contours.png) |
+| Espa → Folldal, 3D hillshade | ![Map 3D](images/map-3d.png) |
+| Espa → Folldal, dark / night | ![Map dark](images/map-dark.png) |
+| CAT Hamlib dummy connected | ![CAT dummy](images/cat-hamlib-dummy.png) |
 
 Tilt/3D demos. Older gallery PNGs may show a blue hydro soft-edge fringe;
 that is a

@@ -558,11 +558,21 @@ Idle HUD:
 
 ![Idle begge linjer](images/hud/hud_idle_both_bars.png)
 
-Karttilt 45° (3D av / på):
+Espa (Falletvegen 11) → Folldal rutebilstasjon, bilrute på SM-P613 med MWM **261130**:
 
-![45° tilt, 3D av](images/tilt45_3d_off.png)
+![Kart flatt](images/map-flat.png)
 
-![45° tilt, 3D på](images/tilt45_3d_on.png)
+![Kart tilt 45°](images/map-tilt.png)
+
+![Kart høydekurver](images/map-contours.png)
+
+![Kart 3D](images/map-3d.png)
+
+![Kart mørk](images/map-dark.png)
+
+CAT med Hamlib dummy (grønn Dummy-pill):
+
+![CAT Hamlib dummy](images/cat-hamlib-dummy.png)
 
 Følge / pan / Recenter / rotasjon:
 

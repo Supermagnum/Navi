@@ -991,11 +991,21 @@ Idle HUD:
 
 ![Idle both bars](docs/images/hud/hud_idle_both_bars.png)
 
-Map tilt 45° (3D off / on):
+Espa (Falletvegen 11) → Folldal rutebilstasjon car route on SM-P613 with live MWM release **261130** (whole corridor visible; mock GPS at the start):
 
-![45° tilt, 3D off](docs/images/tilt45_3d_off.png)
+![Map flat](docs/images/map-flat.png)
 
-![45° tilt, 3D on](docs/images/tilt45_3d_on.png)
+![Map tilt 45°](docs/images/map-tilt.png)
+
+![Map contours](docs/images/map-contours.png)
+
+![Map 3D hillshade](docs/images/map-3d.png)
+
+![Map dark](docs/images/map-dark.png)
+
+CAT plugin with Hamlib dummy connected (green Dummy pill):
+
+![CAT Hamlib dummy](docs/images/cat-hamlib-dummy.png)
 
 Follow / pan / Recenter / rotation:
 
@@ -1123,16 +1133,19 @@ Licence sentence on the toggle (exact copy):
 
 - **Hamlib backend:** automated tests with the Hamlib dummy rig (model 1) on
   desktop (**Hamlib 4.7.0**) and the Android emulator (**Hamlib 4.7.2**, guest
-  6 cores — emulator maximum). Verified: Espa→Dombås / Espa→Litjfossen switch
-  order for LA5MR, Standalone, and auto (unplanned and planned-route), named
-  model pills with green connected state, read-back fields (`get_freq`,
-  shift/offset, CTCSS/DCS), 60 s hysteresis, VFO 2 untouched, 1750 Hz handling
-  (CTCSS off, no burst call), mid-replay Disconnect (`OK: disconnected`, no
-  crash), empty drop-folder Update after fixture cleanup.
+  6 cores — emulator maximum). Also verified on a **Samsung Galaxy Tab S6 Lite
+  (SM-P613)** with Hamlib dummy (`rigctld -m 1`) connected over TCP (green
+  Dummy pill). Verified: Espa→Dombås / Espa→Litjfossen switch order for LA5MR,
+  Standalone, and auto (unplanned and planned-route), named model pills with
+  green connected state, read-back fields (`get_freq`, shift/offset,
+  CTCSS/DCS), 60 s hysteresis, VFO 2 untouched, 1750 Hz handling (CTCSS off, no
+  burst call), mid-replay Disconnect (`OK: disconnected`, no crash), empty
+  drop-folder Update after fixture cleanup.
 - **Real Hamlib radios:** not tested.
 - **VGC VR-N76 and similar Benshi-protocol radios (Bluetooth):** no automated
-  test; VR-N76 tested manually over Bluetooth by the maintainer (5 s VFO A
-  stepping on Espa→Dombås and Espa→Litjfossen); other Benshi radios not tested.
+  test; native Bluetooth **VR-N76** tested manually on a Samsung tablet
+  (SM-P613) by the maintainer (5 s VFO A stepping on Espa→Dombås and
+  Espa→Litjfossen); other Benshi radios not tested.
 - 1750 Hz burst repeaters: the app tunes them but never sends the burst; the
   user does that manually.
 - Consensus relocation: the published OSM bundle has no structure tags, so in
