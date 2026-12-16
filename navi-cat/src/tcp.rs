@@ -199,34 +199,6 @@ impl TcpRigBackend {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn parse_rprt_ok_body() {
-        let raw = b"get_freq:\nFrequency: 145500000\nRPRT 0\n";
-        let body = parse_rigctld_reply(raw).unwrap();
-        assert_eq!(parse_rigctld_simple_value(&body), "145500000");
-    }
-
-    #[test]
-    fn parse_rprt_error() {
-        assert!(matches!(
-            parse_rigctld_reply(b"RPRT -1\n"),
-            Err(RigError::Rprt(-1))
-        ));
-    }
-
-    #[test]
-    fn parse_missing_rprt() {
-        assert!(matches!(
-            parse_rigctld_reply(b"Frequency: 1\n"),
-            Err(RigError::Protocol(_))
-        ));
-    }
-}
-
 impl RigBackend for TcpRigBackend {
     fn is_connected(&self) -> bool {
         self.stream.is_some()
@@ -331,5 +303,33 @@ impl RigBackend for TcpRigBackend {
             ctcss_tenths_hz,
             dcs_code,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_rprt_ok_body() {
+        let raw = b"get_freq:\nFrequency: 145500000\nRPRT 0\n";
+        let body = parse_rigctld_reply(raw).unwrap();
+        assert_eq!(parse_rigctld_simple_value(&body), "145500000");
+    }
+
+    #[test]
+    fn parse_rprt_error() {
+        assert!(matches!(
+            parse_rigctld_reply(b"RPRT -1\n"),
+            Err(RigError::Rprt(-1))
+        ));
+    }
+
+    #[test]
+    fn parse_missing_rprt() {
+        assert!(matches!(
+            parse_rigctld_reply(b"Frequency: 1\n"),
+            Err(RigError::Protocol(_))
+        ));
     }
 }

@@ -16,7 +16,7 @@ pub fn maidenhead_to_latlon(locator: &str) -> Option<(f64, f64)> {
         .to_uppercase();
     let bytes = s.as_bytes();
     let n = bytes.len();
-    if n < 2 || n > 8 || n % 2 != 0 {
+    if !(2..=8).contains(&n) || !n.is_multiple_of(2) {
         return None;
     }
 
@@ -79,7 +79,7 @@ fn field_letter(b: u8) -> Option<u8> {
 }
 
 fn digit(b: u8) -> Option<u8> {
-    if (b'0'..=b'9').contains(&b) {
+    if b.is_ascii_digit() {
         Some(b - b'0')
     } else {
         None

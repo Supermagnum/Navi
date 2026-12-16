@@ -57,6 +57,8 @@ jobs:
           tool: cargo-deny@0.19.9,cargo-audit@0.22.2
 
       - name: Clippy (-D warnings)
+        # Wasm32 guests that are no_std + panic=abort cannot clippy on the host
+        # target (unwinding panics are unsupported without std); exclude them.
         run: |
           cargo clippy --workspace --all-targets \
             --exclude navi-ffi \
@@ -67,6 +69,7 @@ jobs:
             --exclude navi-plugin-weather \
             --exclude navi-plugin-datex \
             --exclude navi-plugin-poi-lookahead \
+            --exclude navi-plugin-instrument-cluster \
             --exclude navi-desktop \
             -- -D warnings
           cargo clippy -p navi-ffi --all-targets --features diag-bins -- -D warnings
@@ -126,6 +129,7 @@ jobs:
             --exclude navi-plugin-weather \
             --exclude navi-plugin-datex \
             --exclude navi-plugin-poi-lookahead \
+            --exclude navi-plugin-instrument-cluster \
             --exclude navi-desktop \
             -- -D warnings
           cargo clippy -p navi-ffi --all-targets --features diag-bins -- -D warnings
@@ -141,6 +145,7 @@ jobs:
           --exclude navi-plugin-weather
           --exclude navi-plugin-datex
           --exclude navi-plugin-poi-lookahead
+          --exclude navi-plugin-instrument-cluster
 
       - name: Regression-guards integration (mini PBF)
         # Dropped from automatic CI: these are cargo --test binaries, not --lib.
@@ -204,7 +209,8 @@ jobs:
             --exclude navi-plugin-memory-bomb \
             --exclude navi-plugin-weather \
             --exclude navi-plugin-datex \
-            --exclude navi-plugin-poi-lookahead
+            --exclude navi-plugin-poi-lookahead \
+            --exclude navi-plugin-instrument-cluster
           cargo build -p navi-desktop --no-default-features --features gpsd,linux-imu
 
   kotlin-detekt:
