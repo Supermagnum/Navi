@@ -173,9 +173,10 @@ object PlaceIndexBackground {
                 "db=${indexDb.absolutePath} region=$rid",
         )
         try {
-            val stamp = rid?.let { File(packDir, "${PackRegionAvailability.localStem(it)}.navi-server-install.json") }
+            // Prefer pack-server place-source (`/packs/<region>/latest/`) whenever we
+            // have a region id. Stamp is optional now — latest/ does not need it.
             val report =
-                if (rid != null && stamp?.isFile == true) {
+                if (rid != null) {
                     uniffi.navi.ensurePlaceIndexForPackRegion(
                         packDir.absolutePath,
                         indexDb.absolutePath,
@@ -188,7 +189,7 @@ object PlaceIndexBackground {
                         rid,
                     )
                 } else {
-                    "FAIL: no pack-server stamp and no extract\n"
+                    "FAIL: no region id and no extract\n"
                 }
             val bytes = if (indexDb.isFile) indexDb.length() else 0L
             if (report.contains("PAUSED") || report.contains("action=paused")) {

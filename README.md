@@ -317,7 +317,7 @@ Sideload steps:
 | **Cross-region / cross-country prompts** | Destinations outside downloaded data (including another country, e.g. Sweden) show **Map data needed** with the correct Geofabrik extract — not a silent partial route. Evidence: [`android-test-results.md` Item 10](docs/android-test-results.md#item-10--osm-update-copy-cross-region-prompts-expanded-catalog-2026-08-19). | Done |
 | **Diagnostic logging** | **Tools → Diagnostic logging** (off by default). When on, writes a dated session log under **Internal storage → Documents → debug** (`navi_session_*.log`) for copy over USB/MTP — no adb required. Covers GPS, camera, toggles, route plan/stages, eco, POIs, pauses, instructions, fuel, system. Not uploaded. **Export diagnostic log** shares the latest file. Detail: [Settings → Tools](#tools-downloads-and-diagnostic-logging) and [`docs/debugging.md`](docs/debugging.md#3b-diagnostic-session-log-on-device-file). | Done |
 | **Weather overlay (HUD)** | **Map → Plugins → Weather overlay** (also under **Tools → Plugins**; off by default). Opt-in MET Norway → Open-Meteo fetch with SQLite cache, fill-style Meteocons icons, stale labeling when offline/throttled. Host UniFFI path; product does not yet link the WASM plugin-host. | Done |
-| **Weather symbols on map** | Nested **Show weather symbols on map** under Plugins (off by default; inert unless Weather overlay is on). `place:city` only at MapLibre zoom ≤ 8; max 10 symbols; 56 px min spacing; nearest-to-viewport-center priority. Town/village tiers and corridor overlay not shipped. | Done |
+| **Weather symbols on map** | Nested **Show weather symbols on map** under Plugins (off by default; inert unless Weather overlay is on). Regional place-source points (`place:city`/`town`/`village`, `place:island` nodes, `natural:peak`, `mountain_pass:yes`) at MapLibre zoom ≤ 12; soft cap 48; 56 px spacing; priority thinning (city→town→pass→village/island→peak); icons offset 40 px above markers. | Done |
 | **Plugins** | A safe sandbox for future add-ons exists; several product plugins ship opt-in (default OFF). Weather, **Nearby attractions**, **IMU**, **CAT radio**, **DATEX** (Norway / NPRA only), and **Right-to-roam camping** (purple map pins; hidden when off) — see rows above. | Host ready |
 
 **Hardware note:** Real-device checks include Samsung Galaxy Tab S6 Lite
@@ -459,27 +459,53 @@ When you request more than one region, Navi downloads and indexes them
 1. **Priority:** the region that contains the device's current GPS fix runs
    first (if that region is in the request set). Remaining regions keep the
    order they were requested.
-2. **Per region:** finish **all** downloads for that region (published packs
-   and/or Geofabrik extract, elevation when provisioned, and the offline
-   basemap PMTiles). Only then build on-device indexes (local-bake routing
-   packs when needed, then the place index). The next region does not start
-   downloading until this region's place index has finished.
+2. **Per region:** product **Download region** normally follows the
+   **CoMaps / MWM** handoff (install offline `.mwm` leaves). The
+   **pack-server path** below runs only when acquisition does **not** hand
+   off to MWM (for example classic pack install / local-bake). It is **not**
+   the usual path when MWM handles the region.
+
+   **Pack-server path** (when used): when the pack server is reachable and
+   lists the region:
+   1. install published **packs**
+   2. fetch the **place-source** file from `/packs/<region>/latest/` (used for
+      search; not the full Geofabrik extract)
+   3. download the offline **basemap** (PMTiles)
+   4. build the **place index** from that place-source file
+      (`index_source=place-source`)
+
+   Do **not** download the full Geofabrik `{leaf}-latest.osm.pbf` on this
+   pack-server path. Packs alone mark the region routing-ready so the next
+   corridor region can start; basemap and place index continue in the
+   background (basemap still runs before the place-index build; place-source
+   is fetched as part of that place-index step when not already on disk).
+
+   **Fallback (full Geofabrik PBF):** download `{leaf}-latest.osm.pbf` (and
+   build the place index from that extract, `index_source=own-extract`) only
+   when the pack server is unreachable (`ConnectivityFailureKind` /
+   `ServerUnreachable`), the region is `NotPublished`, or the region is
+   published but its place-source file is missing. Local-bake also uses this
+   extract path when on-device routing packs must be built from the PBF.
 3. **Search scope:** From / Via / To place search only returns hits for regions
    that have completed download **and** place-index build (`place-index-ready.json`).
    A region that is still downloading, queued, or failed does not appear in
    search — including partial index rows from an interrupted build.
 
-### What happens after the extract is on disk
+### What happens after packs (or the extract) are on disk
 
-When **Download region + build place index** has saved the OpenStreetMap
-extract (Geofabrik path), or **Download region** has installed published packs
-from the pack server, Navi finishes the remaining downloads for that region
-(basemap), then builds the **place index** — that is when the region becomes
-usable for routing and search. Pack-server installs skip on-device **routing pack**
-rebuild (packs are already baked) but still fetch the extract for place search.
-That is not the map picture on screen (basemap tiles) and not the raw `.osm.pbf`
-file itself alone — routing uses the packs; search uses the place index built
-from the extract.
+This section describes the **pack-server / local-bake** follow-up, not the
+usual MWM leaf install. When acquisition installed published packs on the
+pack-server path, Navi finishes the offline basemap, then builds the
+**place index** from the place-source file under `/packs/<region>/latest/` —
+that is when the region becomes usable for pack-server routing and search.
+Pack-server installs skip on-device **routing pack** rebuild (packs are
+already baked) and skip the full Geofabrik extract when place-source is
+available. On the fallback path (server unreachable, not published, or
+place-source missing), or when **Download region + build place index**
+saved a Geofabrik extract, the place index is built from that extract
+instead. That is not the map picture on screen (basemap tiles) and not the
+raw `.osm.pbf` file itself alone — routing uses the packs; search uses the
+place index.
 
 Until the place index for a region is marked ready, planning may use the slower
 raw `.osm.pbf` path and place search omits that region. Tools shows progress as
@@ -578,7 +604,7 @@ Every process that drives this progress UI:
 
 | Process | How you start it | Typical labels you will see | Where else it appears |
 |---|---|---|---|
-| **Download region (pack server)** — green **Download region** when the path is published | Tools → region chip → **Download region** | **Checking pack server…** → **Fetching packs…** / **Installing packs…** → **Downloading extract…** → basemap (**Downloading map tiles…** / **Planning extract…** / **Writing map archive…**) → **Place index:** phases → (**usable** / **Place index ready**) | Tools region-download progress line; basemap/DEM-style labels may also show on the PMTiles line |
+| **Download region (pack-server path)** — only when acquisition does not hand off to MWM | Tools → region chip → **Download region** (classic pack path) | **Checking pack server…** → **Fetching packs…** / **Installing packs…** → basemap (**Downloading map tiles…** / **Planning extract…** / **Writing map archive…**) → **Place index** from place-source → (**usable** / **Place index ready**). Full Geofabrik extract only on fallback | Tools region-download progress line; basemap/DEM-style labels may also show on the PMTiles line |
 | **Download region (local bake)** — blue / default button when packs are missing or the server is down | Tools → **Download region + build place index** | **Downloading region…** (or **Resuming…**) with byte % → optional **Downloading elevation…** → basemap labels as above → **Building indexed maps…** → **Place index:** phases → (**usable**) | Same Tools progress line during the download |
 | **Place index** (search names) | Part of **Download region**, or a background rebuild after an OSM update / local PBF | **Place index: starting…** / **admin boundaries…** / **scanning ways…** / **scanning nodes…** / **named routes…** / **resolving context…** / **writing database…** / **Place index ready** (phase-based %) | Tools place-index line when *not* inside an active region download |
 | **Indexed maps convert** (routing packs) | Auto after local-bake downloads (before place index); **Tools → Rebuild indexed maps**; or when packs are stale | **Building indexed maps:** scanning bounds / graph tiling / **POI + barriers…** (~90%) / **wetlands…** (~95%) / **Indexed maps ready**; Tools idle text **Indexed maps: ready (pack-hit)** | Tools indexed-maps line; phase % jumps when a phase *starts*, not continuously inside the phase |
@@ -844,7 +870,7 @@ downloads).
 | **Weather overlay** | Opt-in internet weather under **Plugins** (off by default). Shows a HUD chip near your position with fill-style icons; MET Norway primary, Open-Meteo failover; throttled ~45 min; last-known cache when offline |
 | **Nearby attractions** | Opt-in under **Plugins** (off by default). Quiet top-right chip for attractions / fishing / craft alcohol ahead in an 850 m cone; hides known-closed venues; optional “Hide when hours unknown” |
 | **DATEX road situations** | Opt-in under **Plugins** (off by default). Live feed via navi-server is **Norway / NPRA only** today |
-| **Show weather symbols on map** | Independent toggle under Plugins / Weather overlay (also off by default). When both are on, draws city weather icons at zoom ≤ 8 (`place:city` only, cap 10, 56 px spacing). Turning Weather overlay off clears map symbols too |
+| **Show weather symbols on map** | Independent toggle under Plugins / Weather overlay (also off by default). When both are on, draws regional weather icons at zoom ≤ 12 (settlements, island nodes, peaks, mountain passes; soft cap 48, 56 px spacing, priority thinning). Turning Weather overlay off clears map symbols too |
 
 **What the diagnostic log is for:** bug reports, planning timing (`ROUTE_PLAN` /
 `ROUTE_PLAN_STAGES`), and confirming toggles/settings on real hardware. It is

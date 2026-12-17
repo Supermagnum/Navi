@@ -14,6 +14,7 @@ import uniffi.navi.bindGeofabrikRegion
 import uniffi.navi.decideRegionAcquisition
 import uniffi.navi.downloadProgressSnapshot
 import uniffi.navi.ensurePlaceIndex
+import uniffi.navi.ensurePlaceIndexForPackRegion
 import uniffi.navi.geofabrikLatestPbfUrl
 import uniffi.navi.pmtilesQueueRegion
 import uniffi.navi.pmtilesRunJob
@@ -27,12 +28,15 @@ import java.util.concurrent.atomic.AtomicReference
  *
  * Regions are processed **one at a time**. When several are requested, the
  * region containing the user's current GPS fix is first; remaining regions
- * keep request order. For each region: download packs + Geofabrik extract to
- * Installed (routing-ready); basemap + place index continue in the background
- * so the next corridor download is not gated on indexing. Local-bake still
- * builds place index from the extract before handing convert to
- * IndexedMapsBackground. Never start place-index while that region's pack /
- * extract downloads are still in progress.
+ * keep request order. For each region on the pack-server path: install packs
+ * to Installed (routing-ready), then basemap + place index (from the
+ * place-source file under `/packs/<region>/latest/`) continue in the
+ * background so the next corridor download is not gated on indexing. The full
+ * Geofabrik `{leaf}-latest.osm.pbf` is fetched only on local-bake fallback
+ * (server unreachable / not published) or when place-source is missing.
+ * Local-bake still builds place index from the extract before handing convert
+ * to IndexedMapsBackground. Never start place-index while that region's pack
+ * downloads are still in progress.
  * A force-stop still kills the HTTP stream, but [JOB_FILE] (with [Phase]) plus
  * `.partial` / [QUEUE_FILE] let the next launch resume without tapping Download
  * again.
@@ -799,7 +803,9 @@ object RegionDownloadBackground {
 
     /** Drop phases that are already satisfied; null when everything is done.
      *
-     * Pipeline order: packs (+ Geofabrik extract) → basemap → place index.
+     * Pipeline order: packs → basemap → place index (place-source on the
+     * pack-server path; Geofabrik extract only on local-bake / missing
+     * place-source fallback).
      */
     private fun advanceFinishedPhases(
         dataDir: File,
@@ -1618,33 +1624,14 @@ object RegionDownloadBackground {
                     if (geofabrikPath.isNotBlank()) {
                         MapHudPrefs.saveGeofabrikPath(context, geofabrikPath)
                     }
-                    // Download Geofabrik extract BEFORE place index / basemap.
-                    setStatus(appStr(context, R.string.download_extract_place_index))
-                    val pbfT0 = phaseStart("pipeline.provision_pbf_dem")
-                    val pbfReport =
-                        provisionRegionData(
-                            dataDir = packDir.absolutePath,
-                            pbfUrl = url,
-                            pbfFilename = filename,
-                            elevationTarUrl = null,
-                        )
-                    phaseEnd(
-                        "pipeline.provision_pbf_dem",
-                        pbfT0,
-                        "pass=${pbfReport.contains("PASS")}",
-                    )
-                    Log.i(TAG, "pack-server PBF provision: ${pbfReport.take(240)}")
-                    if (!pbfReport.contains("PASS")) {
-                        setStatus("failed (extract download)")
-                        emitPhase(pathForDecision, "failed")
-                        lastCompletedPath.set(pathForDecision)
-                        return
-                    }
-                    // Sweden län share europe/sweden → sweden-latest.osm.pbf.
-                    // Pack-server still wrote a 16 KiB leaf stub (skane-latest…);
-                    // drop it so Tools / ferry overlay never treat stubs as data.
-                    scrubPackServerLeafStub(packDir, pathForDecision, filename)
-                    // Packs + extract are enough for the download queue to advance
+                    // Pack-server path: do **not** download the full Geofabrik
+                    // `{leaf}-latest.osm.pbf` here. Place index prefers the
+                    // place-source file under `/packs/<region>/latest/`; the
+                    // full extract is fetched only when that file is missing
+                    // (inside ensurePlaceIndexForPackRegion). Local-bake /
+                    // unreachable / NotPublished still use provisionRegionData
+                    // below when executeLocalConvert is true.
+                    // Packs alone are enough for the download queue to advance
                     // and for rest/overnight POI packs. Basemap + place-index
                     // continue in the background; long-trip planning waits for
                     // Indexed via LongTripCoordinator.corridorReadyForPlanning.
@@ -1662,7 +1649,8 @@ object RegionDownloadBackground {
                     phaseEnd("pipeline.pack_server_path", packPathT0)
                     Log.i(
                         TAG,
-                        "pack server install + extract finished for $pathForDecision; " +
+                        "pack server install finished for $pathForDecision " +
+                            "(skipped full Geofabrik PBF; place-source path); " +
                             "basemap + place index handed off",
                     )
                     return
@@ -1688,32 +1676,14 @@ object RegionDownloadBackground {
             }
             if (phase == Phase.PLACE_INDEX) {
                 persistPhase(dataDir, url, filename, pathForDecision, Phase.PLACE_INDEX)
-                val ok =
-                    if (PackRegionAvailability.localBakeReady(packDir, pathForDecision) &&
-                        pathForDecision.isNotBlank() &&
-                        File(packDir, filename).length() >= MIN_PBF_BYTES
-                    ) {
-                        runPlaceIndexLocal(dataDir, packDir, filename, pathForDecision)
-                    } else if (PackRegionAvailability.localBakeReady(packDir, pathForDecision) &&
+                val packsReady =
+                    PackRegionAvailability.localBakeReady(packDir, pathForDecision) &&
                         pathForDecision.isNotBlank()
-                    ) {
-                        // Packs present but extract missing — fetch then index.
-                        setStatus(appStr(context, R.string.download_extract_place_index))
-                        val pbfReport =
-                            provisionRegionData(
-                                dataDir = packDir.absolutePath,
-                                pbfUrl = url,
-                                pbfFilename = filename,
-                                elevationTarUrl = null,
-                            )
-                        if (!pbfReport.contains("PASS")) {
-                            setStatus("failed (extract download)")
-                            emitPhase(pathForDecision, "failed")
-                            lastCompletedPath.set(pathForDecision)
-                            return
-                        }
-                        scrubPackServerLeafStub(packDir, pathForDecision, filename)
-                        runPlaceIndexLocal(dataDir, packDir, filename, pathForDecision)
+                val ok =
+                    if (packsReady) {
+                        // Pack-server installs: place-source first; Geofabrik
+                        // extract only when place-source is missing.
+                        runPlaceIndexForPackRegion(dataDir, packDir, pathForDecision)
                     } else {
                         runPlaceIndexLocal(dataDir, packDir, filename, pathForDecision)
                     }
@@ -1874,15 +1844,17 @@ object RegionDownloadBackground {
     }
 
     /**
-     * After pack-server packs + extract are Ready, finish basemap + place index
-     * without holding the region download queue (next corridor leaf may download).
-     * Does not touch [JOB_FILE] — the download worker clears that sidecar.
+     * After pack-server packs are Ready, finish basemap + place index without
+     * holding the region download queue (next corridor leaf may download).
+     * Place index uses the place-source file when listed; full Geofabrik PBF
+     * only if that file is missing. Does not touch [JOB_FILE] — the download
+     * worker clears that sidecar.
      */
     private fun handOffBasemapAndPlaceIndex(
         context: Context,
         dataDir: File,
         packDir: File,
-        filename: String,
+        @Suppress("UNUSED_PARAMETER") filename: String,
         regionId: String,
     ) {
         val rid = regionId.trim().trim('/')
@@ -1900,7 +1872,7 @@ object RegionDownloadBackground {
             }
             val placeOk =
                 runCatching {
-                    runPlaceIndexLocal(dataDir, packDir, filename, rid)
+                    runPlaceIndexForPackRegion(dataDir, packDir, rid)
                 }.getOrDefault(false)
             if (placeOk) {
                 PlaceIndexReady.markReady(dataDir, rid)
@@ -1910,6 +1882,93 @@ object RegionDownloadBackground {
                 Log.w(TAG, "background place index failed for $rid")
             }
         }
+    }
+
+    /**
+     * Pack-server place index: place-source under `/packs/<region>/latest/`
+     * when listed (`index_source=place-source`); otherwise Geofabrik extract
+     * fallback inside native [ensurePlaceIndexForPackRegion].
+     */
+    private fun runPlaceIndexForPackRegion(
+        indexDataDir: File,
+        packDir: File,
+        regionId: String,
+    ): Boolean {
+        val rid = regionId.trim().trim('/')
+        if (PlaceIndexReady.deferWritesDuringPlan()) {
+            Log.i(TAG, "skip ensurePlaceIndexForPackRegion during plan region=$rid")
+            return false
+        }
+        if (rid.isEmpty() || !GeofabrikDownloadCatalog.isKnownPackRegionId(rid)) {
+            Log.e(
+                TAG,
+                "FAIL: refusing place index under unknown region_id=$rid",
+            )
+            setStatus("failed (unknown region)")
+            return false
+        }
+        val placeDir =
+            if (packDir.name == LongTripPackStorage.PACKS_SUBDIR) {
+                packDir.parentFile ?: indexDataDir
+            } else {
+                indexDataDir
+            }
+        if (!NaviStorageVolumes.probeWritable(placeDir)) {
+            Log.e(
+                TAG,
+                "FAIL: place index unavailable on pack volume dir=${placeDir.absolutePath} " +
+                    "(not building elsewhere)",
+            )
+            setStatus("search data unavailable on pack volume")
+            return false
+        }
+        emitPhase(rid, "indexing")
+        setStatus("Preparing search… 0% (0 / 6)")
+        if (PlaceIndexIntact.isIntact(placeDir, rid)) {
+            Log.i(TAG, "place-index gate: $rid intact — skip rebuild")
+            setStatus("Region ready 100% (6 / 6)")
+            emitPhase(rid, "indexed")
+            PlaceIndexReady.markReady(placeDir, rid)
+            InstalledMaps.refreshFromDirs(
+                indexDataDir,
+                listOf(NaviStorageVolumes.INTERNAL_ID to packDir),
+                placeIndexDir = placeDir,
+                placeIndexLocationLine =
+                    "place_index vol=pack-dir path=${File(placeDir, "place_index.db").absolutePath}",
+            )
+            CorridorSkeletonBackground.ensureAfterPlaceIndex(packDir, rid)
+            return true
+        }
+        val placeReport =
+            runCatching {
+                ensurePlaceIndexForPackRegion(
+                    packDir.absolutePath,
+                    File(placeDir, "place_index.db").absolutePath,
+                    rid,
+                )
+            }.getOrElse { t ->
+                Log.e(TAG, "ensurePlaceIndexForPackRegion crashed", t)
+                "FAIL: ${t.message}\n"
+            }
+        Log.i(TAG, "pack-region place index: ${placeReport.take(400)}")
+        if (placeReport.contains("PAUSED") || placeReport.contains("action=paused")) {
+            Log.i(TAG, "place index paused for plan region=$rid")
+            return false
+        }
+        if (placeReport.contains("PASS")) {
+            setStatus("Region ready 100% (6 / 6)")
+            emitPhase(rid, "indexed")
+            PlaceIndexReady.markReady(placeDir, rid)
+            InstalledMaps.refreshFromDirs(
+                indexDataDir,
+                listOf(NaviStorageVolumes.INTERNAL_ID to packDir),
+                placeIndexDir = placeDir,
+                placeIndexLocationLine =
+                    "place_index vol=pack-dir path=${File(placeDir, "place_index.db").absolutePath}",
+            )
+            CorridorSkeletonBackground.ensureAfterPlaceIndex(packDir, rid)
+        }
+        return placeReport.contains("PASS")
     }
 
     private fun markUsable(path: String) {
