@@ -1,0 +1,1 @@
+Regional weather symbols on the map for settlements, islands, peaks, and mountain passes. Pack-server downloads prefer the place-source file for search indexing instead of fetching the full map extract when that file is available.
