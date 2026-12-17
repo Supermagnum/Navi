@@ -54,6 +54,27 @@ fetch_tags() {
   return 1
 }
 
+# Retry flaky git network ops (GitHub/Codeberg 502/timeouts during submodule fetch).
+retry_git() {
+  local attempt=1
+  local max_attempts=5
+  local delay=15
+  while true; do
+    if "$@"; then
+      return 0
+    fi
+    local status=$?
+    if (( attempt >= max_attempts )); then
+      echo "error: command failed after ${max_attempts} attempts: $*" >&2
+      return "$status"
+    fi
+    echo "warn: attempt ${attempt}/${max_attempts} failed (exit ${status}); retrying in ${delay}s: $*" >&2
+    sleep "$delay"
+    attempt=$((attempt + 1))
+    delay=$((delay * 2))
+  done
+}
+
 ensure_clone
 cd "$DEST"
 fetch_tags
@@ -64,7 +85,8 @@ if [[ "$HEAD" != "$SHA" ]]; then
   echo "error: CoMaps HEAD ($HEAD) does not match pin sha ($SHA) from $PIN_JSON" >&2
   exit 1
 fi
-git submodule update --init --recursive --depth 1
+# CoMaps pulls many nested GitHub submodules (e.g. just_gtfs); transient 502s are common in CI.
+retry_git git submodule update --init --recursive --depth 1
 
 export PATH="${NAVI_HOST_TOOLS_BIN:-}:${PATH}"
 export SKIP_MAP_DOWNLOAD="${SKIP_MAP_DOWNLOAD:-1}"
