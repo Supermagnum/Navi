@@ -1,5 +1,6 @@
 package no.navi.app
 
+import android.graphics.BitmapFactory
 import android.os.SystemClock
 import android.util.Log
 import android.view.MotionEvent
@@ -27,11 +28,15 @@ import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInteropFilter
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -42,12 +47,16 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
+import uniffi.navi.rasterizeWeatherIconPng
+import uniffi.navi.weatherMapIconOffsetXPx
+import uniffi.navi.weatherMapIconOffsetYPx
 import uniffi.navi.weatherMapSymbolsJson
 import uniffi.navi.weatherMapZoomMax
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.pow
+import kotlin.math.roundToInt
 
 /**
  * Overlay marks for the CoMaps drape. `icon` / `color` are `kml::BookmarkIcon` /
@@ -116,6 +125,21 @@ internal data class DrapeLine(
     val latlon: DoubleArray,
     val argb: Int,
     val widthPx: Float,
+)
+
+/** Place-index weather sample before screen projection (Meteocons drawn in Compose). */
+internal data class WeatherGeoSymbol(
+    val lat: Double,
+    val lon: Double,
+    val slug: String,
+    val stale: Boolean,
+)
+
+/** Screen-space weather icon for the drape Canvas overlay. */
+internal data class WeatherScreenMark(
+    val offset: Offset,
+    val image: ImageBitmap,
+    val stale: Boolean,
 )
 
 /**
@@ -817,29 +841,98 @@ internal fun ComapsDrapeMap(
         }
     }
 
-    // Weather symbols for the visible area (plugin + toggle gated, same Rust declutter as before).
+    // Weather symbols: Rust declutter + Compose Meteocons (drape atlas has no weather sprites).
+    var weatherGeoSymbols by remember { mutableStateOf<List<WeatherGeoSymbol>>(emptyList()) }
+    var weatherScreenMarks by remember { mutableStateOf<List<WeatherScreenMark>>(emptyList()) }
+    val weatherIconCache = remember { HashMap<String, ImageBitmap?>() }
     LaunchedEffect(
         weatherMapEpoch,
         weatherPluginEnabled,
         weatherMapSymbolsEnabled,
         weatherAppActive,
         ready,
+        state.cameraLat,
+        state.cameraLon,
+        state.cameraZoom,
     ) {
         while (isActive) {
-            if (!weatherPluginEnabled || !weatherMapSymbolsEnabled) {
+            if (!ready || !weatherPluginEnabled || !weatherMapSymbolsEnabled) {
                 overlays.marks("navi-weather", emptyList())
+                weatherGeoSymbols = emptyList()
             } else {
-                refreshWeatherDrape(
-                    backend,
-                    overlays,
-                    dataDir.absolutePath,
-                    placeIndexDbPath,
-                    weatherPluginEnabled,
-                    weatherMapSymbolsEnabled,
-                    weatherAppActive,
-                )
+                weatherGeoSymbols =
+                    refreshWeatherDrape(
+                        backend,
+                        overlays,
+                        dataDir.absolutePath,
+                        placeIndexDbPath,
+                        weatherPluginEnabled,
+                        weatherMapSymbolsEnabled,
+                        weatherAppActive,
+                    )
             }
             delay(15_000L)
+        }
+    }
+    LaunchedEffect(
+        weatherGeoSymbols,
+        weatherIconsDir,
+        weatherPluginEnabled,
+        weatherMapSymbolsEnabled,
+        ready,
+        state.cameraLat,
+        state.cameraLon,
+        state.cameraZoom,
+    ) {
+        while (isActive) {
+            val cam = backend.camera()
+            val zoomMax = weatherMapZoomMax()
+            if (!ready ||
+                !weatherPluginEnabled ||
+                !weatherMapSymbolsEnabled ||
+                cam == null ||
+                cam.level > zoomMax ||
+                weatherGeoSymbols.isEmpty()
+            ) {
+                weatherScreenMarks = emptyList()
+                NaviMapTestHooks.lastWeatherComposeMarkCount = 0
+            } else {
+                val dxPx = weatherMapIconOffsetXPx().toFloat()
+                val dyPx = weatherMapIconOffsetYPx().toFloat()
+                val projected = ArrayList<WeatherScreenMark>(weatherGeoSymbols.size)
+                for (sym in weatherGeoSymbols) {
+                    val screen = latLonToScreenApprox(backend, sym.lat, sym.lon) ?: continue
+                    val img =
+                        weatherIconCache.getOrPut(sym.slug) {
+                            val png =
+                                runCatching {
+                                    rasterizeWeatherIconPng(sym.slug, 72u, 72u, weatherIconsDir)
+                                }.getOrDefault(ByteArray(0))
+                            if (png.isEmpty()) {
+                                Log.w(TAG, "weather rasterize empty slug=${sym.slug}")
+                                null
+                            } else {
+                                BitmapFactory.decodeByteArray(png, 0, png.size)?.asImageBitmap()
+                            }
+                        } ?: continue
+                    projected.add(
+                        WeatherScreenMark(
+                            offset = Offset(screen.x + dxPx, screen.y + dyPx),
+                            image = img,
+                            stale = sym.stale,
+                        ),
+                    )
+                }
+                weatherScreenMarks = projected
+                NaviMapTestHooks.lastWeatherComposeMarkCount = projected.size
+                if (projected.isNotEmpty()) {
+                    Log.i(
+                        TAG,
+                        "weather compose marks=${projected.size}/${weatherGeoSymbols.size} zoom=${cam.level}",
+                    )
+                }
+            }
+            delay(POLL_MS)
         }
     }
 
@@ -984,6 +1077,31 @@ internal fun ComapsDrapeMap(
                 drawCircle(fill, radius = 22f, center = pt)
                 drawCircle(Color.White, radius = 7f, center = pt)
             }
+            // Large enough to read on SM-P613 screenshots; MapLibre path uses 72px raster.
+            val weatherIconPx = 72
+            for (mark in weatherScreenMarks) {
+                val alpha = if (mark.stale) 0.7f else 1f
+                val w = weatherIconPx
+                val h = weatherIconPx
+                // Soft plate behind icon so clear-night moons stay visible on beige terrain.
+                drawCircle(
+                    color = Color(0xCCFFFFFF),
+                    radius = w / 2f + 6f,
+                    center = mark.offset,
+                )
+                drawImage(
+                    image = mark.image,
+                    srcOffset = IntOffset.Zero,
+                    srcSize = IntSize(mark.image.width, mark.image.height),
+                    dstOffset =
+                        IntOffset(
+                            (mark.offset.x - w / 2f).roundToInt(),
+                            (mark.offset.y - h / 2f).roundToInt(),
+                        ),
+                    dstSize = IntSize(w, h),
+                    alpha = alpha,
+                )
+            }
             if (holdProgress > 0f) {
                 val center = Offset(holdScreenX, holdScreenY)
                 val radius = 42f
@@ -1101,15 +1219,16 @@ private suspend fun refreshWeatherDrape(
     pluginEnabled: Boolean,
     symbolsEnabled: Boolean,
     appActive: Boolean,
-) {
-    val cam = backend.camera() ?: return
+): List<WeatherGeoSymbol> {
+    val cam = backend.camera() ?: return emptyList()
     if (cam.level > weatherMapZoomMax()) {
         overlays.marks("navi-weather", emptyList())
-        return
+        Log.i(TAG, "weather hide zoom=${cam.level} > max=${weatherMapZoomMax()}")
+        return emptyList()
     }
     val tl = backend.screenToLatLon(0f, 0f)
     val br = backend.screenToLatLon(cam.widthPx.toFloat(), cam.heightPx.toFloat())
-    if (tl == null || br == null) return
+    if (tl == null || br == null) return emptyList()
     val minLat = minOf(tl.first, br.first)
     val maxLat = maxOf(tl.first, br.first)
     val minLon = minOf(tl.second, br.second)
@@ -1132,20 +1251,23 @@ private suspend fun refreshWeatherDrape(
             }.getOrDefault("{}")
         }
     val arr = runCatching { org.json.JSONObject(raw).optJSONArray("symbols") }.getOrNull() ?: JSONArray()
-    val marks = ArrayList<DrapeMark>(arr.length())
+    val symbols = ArrayList<WeatherGeoSymbol>(arr.length())
     for (i in 0 until arr.length()) {
         val s = arr.optJSONObject(i) ?: continue
-        val slug = s.optString("icon_slug", "not-available")
-        val label = "${s.optString("name")} ${slug.replace('-', ' ')}".trim()
-        val color =
-            when {
-                s.optBoolean("stale", false) -> DrapeColor.GRAY
-                slug.contains("clear") || slug.contains("sun") -> DrapeColor.YELLOW
-                slug.contains("rain") || slug.contains("drizzle") || slug.contains("snow") -> DrapeColor.LIGHT_BLUE
-                slug.contains("thunder") -> DrapeColor.ORANGE
-                else -> DrapeColor.CYAN
-            }
-        marks.add(DrapeMark(s.optDouble("lat"), s.optDouble("lon"), label, DrapeIcon.SIGHTS, color))
+        symbols.add(
+            WeatherGeoSymbol(
+                lat = s.optDouble("lat"),
+                lon = s.optDouble("lon"),
+                slug = s.optString("icon_slug", "not-available"),
+                stale = s.optBoolean("stale", false),
+            ),
+        )
     }
-    overlays.marks("navi-weather", marks)
+    // CoMaps bookmark pins are not weather icons; Compose draws Meteocons instead.
+    overlays.marks("navi-weather", emptyList())
+    Log.i(
+        TAG,
+        "weather symbols=${symbols.size} zoom=${cam.level} bbox=[$minLat,$minLon]-[$maxLat,$maxLon] raw=${raw.take(180)}",
+    )
+    return symbols
 }

@@ -193,7 +193,40 @@ pub fn verify_place_source_file(path: &Path, expect: &PlaceSourceRef) -> Result<
     Ok(())
 }
 
+/// Pack-host base for place-source: stamp when present, else public default.
+fn place_source_base_url(pack_dir: &Path, region_id: &str) -> String {
+    let stem = super::acquisition::leaf_stem_for_region_id(region_id);
+    if let Ok(stamp) = ServerInstallStamp::load_for_leaf(pack_dir, &stem) {
+        let base = stamp.base_url.trim().trim_end_matches('/');
+        if !base.is_empty() {
+            return base.to_string();
+        }
+    }
+    super::pack_server_base_url()
+}
+
+fn map_http_err(e: PackServerError) -> String {
+    match e {
+        PackServerError::Http(code) => format!("manifest HTTP {code}"),
+        PackServerError::Timeout => "manifest timeout".into(),
+        PackServerError::Other(s) => s,
+    }
+}
+
+/// Prefer `/packs/<region>/latest/manifest.json` (place-source-only publish).
+/// Fall back to the install-stamp bake generation for older full-pack layouts.
 fn fetch_manifest_json(pack_dir: &Path, region_id: &str) -> Result<String, String> {
+    let base = place_source_base_url(pack_dir, region_id);
+    let latest_url = format!("{base}/packs/{region_id}/latest/manifest.json");
+    match http_get_text(&latest_url, std::time::Duration::from_secs(60)) {
+        Ok(body) => return Ok(body),
+        Err(e) => {
+            log::info!(
+                "place-source latest manifest miss ({}); trying stamp generation",
+                map_http_err(e)
+            );
+        }
+    }
     let stem = super::acquisition::leaf_stem_for_region_id(region_id);
     let stamp = ServerInstallStamp::load_for_leaf(pack_dir, &stem)
         .map_err(|e| format!("server install stamp: {e}"))?;
@@ -203,13 +236,13 @@ fn fetch_manifest_json(pack_dir: &Path, region_id: &str) -> Result<String, Strin
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .ok_or_else(|| "server install stamp missing generation".to_string())?;
-    let base = stamp.base_url.trim().trim_end_matches('/');
+    if generation.eq_ignore_ascii_case("latest") {
+        return Err(format!(
+            "place-source latest manifest unavailable at {latest_url}"
+        ));
+    }
     let url = format!("{base}/packs/{region_id}/{generation}/manifest.json");
-    http_get_text(&url, std::time::Duration::from_secs(60)).map_err(|e| match e {
-        PackServerError::Http(code) => format!("manifest HTTP {code}"),
-        PackServerError::Timeout => "manifest timeout".into(),
-        PackServerError::Other(s) => s,
-    })
+    http_get_text(&url, std::time::Duration::from_secs(60)).map_err(map_http_err)
 }
 
 fn download_place_source(
@@ -234,17 +267,28 @@ fn download_place_source(
     if !allow_network {
         return Err("place-source not on disk and network disabled".into());
     }
+    let base = place_source_base_url(pack_dir, region_id);
+    // 1) latest/ tree (place_source_only packs)
+    // 2) flat hardlink sibling: /packs/<region_id>.navi-place-source.osm.pbf
+    // 3) stamp bake generation (legacy full packs)
+    let mut urls = vec![
+        format!("{base}/packs/{region_id}/latest/{}", listed.filename),
+        format!("{base}/packs/{region_id}{PLACE_SOURCE_SUFFIX}"),
+    ];
     let stem = super::acquisition::leaf_stem_for_region_id(region_id);
-    let stamp = ServerInstallStamp::load_for_leaf(pack_dir, &stem)
-        .map_err(|e| format!("server install stamp: {e}"))?;
-    let generation = stamp
-        .generation
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| "server install stamp missing generation".to_string())?;
-    let base = stamp.base_url.trim().trim_end_matches('/');
-    let url = format!("{base}/packs/{region_id}/{generation}/{}", listed.filename);
+    if let Ok(stamp) = ServerInstallStamp::load_for_leaf(pack_dir, &stem) {
+        if let Some(generation) = stamp
+            .generation
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("latest"))
+        {
+            urls.push(format!(
+                "{base}/packs/{region_id}/{generation}/{}",
+                listed.filename
+            ));
+        }
+    }
     download_progress::set(
         0,
         Some(listed.bytes.max(1)),
@@ -253,8 +297,26 @@ fn download_place_source(
             region_id,
         ),
     );
-    let n = crate::routing::region::download_file(&url, &partial)
-        .map_err(|e| format!("place-source download: {e:#}"))?;
+    let mut last_err = String::from("place-source download: no URL succeeded");
+    let mut n = 0u64;
+    let mut downloaded = false;
+    for url in &urls {
+        match crate::routing::region::download_file(url, &partial) {
+            Ok(bytes) => {
+                log::info!("place-source downloaded from {url} ({bytes} bytes)");
+                n = bytes;
+                downloaded = true;
+                break;
+            }
+            Err(e) => {
+                last_err = format!("place-source download ({url}): {e:#}");
+                let _ = fs::remove_file(&partial);
+            }
+        }
+    }
+    if !downloaded {
+        return Err(last_err);
+    }
     if listed.bytes > 0 && n != listed.bytes {
         let _ = fs::remove_file(&partial);
         return Err(format!(

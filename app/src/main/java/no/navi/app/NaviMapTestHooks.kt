@@ -1097,6 +1097,10 @@ object NaviMapTestHooks {
     @Volatile
     var lastDatexComposeMarkCount: Int = 0
 
+    /** Live count of weather Meteocons drawn on the drape Compose overlay. */
+    @Volatile
+    var lastWeatherComposeMarkCount: Int = 0
+
     /** Instrumented: force [startRerouteFromCurrent] from current GPS/sim position. */
     @Volatile
     var requestRerouteFromCurrent: Boolean = false

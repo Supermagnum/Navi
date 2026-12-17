@@ -635,6 +635,46 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+        // Place-source round-trip harness: fetch `/packs/<region>/latest/` + index (no local PBF).
+        intent.getStringExtra("navi_place_index_pack_region")?.trim()?.takeIf { it.isNotEmpty() }?.let { rid ->
+            val scratch = intent.getStringExtra("navi_place_index_db")?.trim()?.takeIf { it.isNotEmpty() }
+            val product = PlaceIndexStorage.resolveDb(this)
+            val db =
+                if (scratch != null) {
+                    java.io.File(scratch)
+                } else {
+                    product
+                }
+            val packDir =
+                intent.getStringExtra("navi_place_index_pack_dir")?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                    java.io.File(it)
+                } ?: (db?.parentFile)
+            if (db == null || packDir == null) {
+                android.util.Log.w(
+                    "IdlePackJobs",
+                    "debug place-source skipped: packDir/db unavailable region=$rid",
+                )
+            } else {
+                IdlePackJobs.executeJobs = true
+                Thread {
+                    android.util.Log.i(
+                        "IdlePackJobs",
+                        "debug place-source start region=$rid pack=${packDir.absolutePath} db=${db.absolutePath}",
+                    )
+                    val paused =
+                        PlaceIndexBackground.runPackJob(
+                            packDir,
+                            db,
+                            rid,
+                            pbf = null,
+                        )
+                    android.util.Log.i(
+                        "IdlePackJobs",
+                        "debug place-source done region=$rid paused=$paused status=${PlaceIndexBackground.statusLine()}",
+                    )
+                }.start()
+            }
+        }
         intent.getStringExtra("navi_extract_pmtiles")?.trim()?.takeIf { it.isNotEmpty() }?.let { path ->
             val dataDir = NaviAppData.resolve(this)
             Thread {
@@ -10534,7 +10574,7 @@ private fun NaviMapScreen(configurationRevision: Int = 0) {
                                 weatherMapEpoch += 1
                                 status =
                                     if (on) {
-                                        "Map weather symbols on (cities, zoom ≤ ${weatherMapZoomMaxForUi().toInt()})"
+                                        "Map weather symbols on (regional, zoom ≤ ${weatherMapZoomMaxForUi().toInt()})"
                                     } else {
                                         "Map weather symbols off"
                                     }
@@ -11869,7 +11909,7 @@ private fun NaviMapScreen(configurationRevision: Int = 0) {
                         weatherMapEpoch += 1
                         status =
                             if (on) {
-                                "Map weather symbols on (cities, zoom ≤ ${weatherMapZoomMaxForUi().toInt()})"
+                                "Map weather symbols on (regional, zoom ≤ ${weatherMapZoomMaxForUi().toInt()})"
                             } else {
                                 "Map weather symbols off"
                             }

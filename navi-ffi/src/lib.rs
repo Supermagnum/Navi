@@ -11315,14 +11315,31 @@ pub fn weather_map_max_symbols() -> u32 {
     driver_break_core::weather::MAP_WEATHER_MAX_SYMBOLS as u32
 }
 
+/// Legacy single-kind string (`place:city`). Prefer [`weather_map_place_kinds`].
 #[uniffi::export]
 pub fn weather_map_place_kind() -> String {
     driver_break_core::weather::MAP_WEATHER_PLACE_KIND.to_string()
 }
 
-/// List `place:city` entries in a map bbox, then refresh/cache weather and declutter.
+/// Comma-separated regional weather place kinds (city,town,village,island,peak,pass).
+#[uniffi::export]
+pub fn weather_map_place_kinds() -> String {
+    driver_break_core::weather::MAP_WEATHER_PLACE_KINDS.join(",")
+}
+
+#[uniffi::export]
+pub fn weather_map_icon_offset_x_px() -> f64 {
+    driver_break_core::weather::MAP_WEATHER_ICON_OFFSET_X_PX
+}
+
+#[uniffi::export]
+pub fn weather_map_icon_offset_y_px() -> f64 {
+    driver_break_core::weather::MAP_WEATHER_ICON_OFFSET_Y_PX
+}
+
+/// List regional weather candidates in a map bbox, then refresh/cache and declutter.
 ///
-/// Returns JSON: `{ "zoom":.., "visible_cities":N, "symbols":[...], "fetches":N, "reasons":[...] }`
+/// Returns JSON: `{ "zoom":.., "visible_candidates":N, "symbols":[...], "fetches":N, "reasons":[...] }`
 /// No network when `weather_plugin_enabled` or `map_symbols_enabled` is false, or when
 /// `app_active` is false (cache-only). Symbols are empty when zoom > MAP_WEATHER_ZOOM_MAX.
 #[uniffi::export]
@@ -11340,8 +11357,9 @@ pub fn weather_map_symbols_json(
 ) -> String {
     use driver_break_core::search::NameIndex;
     use driver_break_core::weather::{
-        refresh_place_if_allowed, select_map_weather_places, WeatherPlaceCache,
-        MAP_WEATHER_MAX_SYMBOLS, MAP_WEATHER_MIN_PIXEL_SPACING, MAP_WEATHER_PLACE_KIND,
+        refresh_place_if_allowed, select_map_weather_places, MapWeatherCandidate,
+        WeatherPlaceCache, MAP_WEATHER_ICON_OFFSET_X_PX, MAP_WEATHER_ICON_OFFSET_Y_PX,
+        MAP_WEATHER_MAX_SYMBOLS, MAP_WEATHER_MIN_PIXEL_SPACING, MAP_WEATHER_PLACE_KINDS,
         MAP_WEATHER_ZOOM_MAX,
     };
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -11349,6 +11367,7 @@ pub fn weather_map_symbols_json(
     if !weather_plugin_enabled || !map_symbols_enabled {
         return serde_json::json!({
             "zoom": zoom,
+            "visible_candidates": 0,
             "visible_cities": 0,
             "symbols": [],
             "fetches": 0,
@@ -11359,6 +11378,7 @@ pub fn weather_map_symbols_json(
     if zoom > MAP_WEATHER_ZOOM_MAX {
         return serde_json::json!({
             "zoom": zoom,
+            "visible_candidates": 0,
             "visible_cities": 0,
             "symbols": [],
             "fetches": 0,
@@ -11370,6 +11390,7 @@ pub fn weather_map_symbols_json(
     let Ok(idx) = NameIndex::open_readonly(Path::new(&index_db_path)) else {
         return serde_json::json!({
             "zoom": zoom,
+            "visible_candidates": 0,
             "visible_cities": 0,
             "symbols": [],
             "fetches": 0,
@@ -11377,27 +11398,32 @@ pub fn weather_map_symbols_json(
         })
         .to_string();
     };
-    let cities = idx
-        .places_of_kind_in_bbox(
-            MAP_WEATHER_PLACE_KIND,
+    let hits = idx
+        .weather_candidates_in_bbox(
+            MAP_WEATHER_PLACE_KINDS,
             min_lat,
             min_lon,
             max_lat,
             max_lon,
-            64,
+            256,
         )
         .unwrap_or_default();
-    let visible = cities.len();
-    let ranked: Vec<(i64, String, f64, f64)> = cities
+    let visible = hits.len();
+    let candidates: Vec<MapWeatherCandidate> = hits
         .iter()
-        .map(|h| (h.osm_id, h.name.clone(), h.lat, h.lon))
+        .map(|h| MapWeatherCandidate {
+            osm_id: h.osm_id,
+            name: h.name.clone(),
+            kind: h.kind.clone(),
+            lat: h.lat,
+            lon: h.lon,
+            population: h.population,
+            ele_m: h.ele_m,
+            prominence_m: h.prominence_m,
+        })
         .collect();
-    let center_lat = (min_lat + max_lat) * 0.5;
-    let center_lon = (min_lon + max_lon) * 0.5;
     let mut kept = select_map_weather_places(
-        &ranked,
-        center_lat,
-        center_lon,
+        &candidates,
         zoom,
         MAP_WEATHER_MIN_PIXEL_SPACING,
         MAP_WEATHER_MAX_SYMBOLS,
@@ -11406,6 +11432,7 @@ pub fn weather_map_symbols_json(
     let Ok(cache) = WeatherPlaceCache::open(&path) else {
         return serde_json::json!({
             "zoom": zoom,
+            "visible_candidates": visible,
             "visible_cities": visible,
             "symbols": [],
             "fetches": 0,
@@ -11417,8 +11444,8 @@ pub fn weather_map_symbols_json(
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0);
-    // Prefer fetching cities that are due / missing first.
-    kept.sort_by_key(|(id, _, _, _)| match cache.get(*id) {
+    // Prefer fetching places that are due / missing first (still one fetch/tick).
+    kept.sort_by_key(|c| match cache.get(c.osm_id) {
         None => 0,
         Some(p) if now >= p.next_fetch_unix => 1,
         Some(_) => 2,
@@ -11428,15 +11455,15 @@ pub fn weather_map_symbols_json(
     let mut fetches = 0u32;
     let mut reasons = Vec::new();
     let mut network_budget = if app_active { 1u32 } else { 0u32 };
-    for (osm_id, name, lat, lon) in &kept {
+    for c in &kept {
         let allow_network = network_budget > 0;
         let result = refresh_place_if_allowed(
             &cache,
-            *osm_id,
-            name,
-            MAP_WEATHER_PLACE_KIND,
-            *lat,
-            *lon,
+            c.osm_id,
+            &c.name,
+            &c.kind,
+            c.lat,
+            c.lon,
             weather_plugin_enabled,
             map_symbols_enabled,
             app_active,
@@ -11447,11 +11474,12 @@ pub fn weather_map_symbols_json(
             fetches += 1;
             network_budget = 0;
         }
-        reasons.push(format!("{name}:{}", result.reason));
+        reasons.push(format!("{}:{}", c.name, result.reason));
         if let Some(place) = result.place {
             symbols.push(serde_json::json!({
                 "place_osm_id": place.place_osm_id,
                 "name": place.name,
+                "kind": place.kind,
                 "lat": place.sample.lat,
                 "lon": place.sample.lon,
                 "icon_slug": place.sample.icon_slug,
@@ -11466,6 +11494,7 @@ pub fn weather_map_symbols_json(
 
     serde_json::json!({
         "zoom": zoom,
+        "visible_candidates": visible,
         "visible_cities": visible,
         "kept_after_declutter": kept.len(),
         "symbols": symbols,
@@ -11473,6 +11502,8 @@ pub fn weather_map_symbols_json(
         "reasons": reasons,
         "zoom_max": MAP_WEATHER_ZOOM_MAX,
         "min_pixel_spacing": MAP_WEATHER_MIN_PIXEL_SPACING,
+        "icon_offset_x_px": MAP_WEATHER_ICON_OFFSET_X_PX,
+        "icon_offset_y_px": MAP_WEATHER_ICON_OFFSET_Y_PX,
     })
     .to_string()
 }

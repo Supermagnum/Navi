@@ -24,6 +24,8 @@ import org.maplibre.geojson.Feature
 import org.maplibre.geojson.FeatureCollection
 import org.maplibre.geojson.Point
 import uniffi.navi.rasterizeWeatherIconPng
+import uniffi.navi.weatherMapIconOffsetXPx
+import uniffi.navi.weatherMapIconOffsetYPx
 import uniffi.navi.weatherMapMaxSymbols
 import uniffi.navi.weatherMapMinPixelSpacing
 import uniffi.navi.weatherMapSymbolsJson
@@ -34,6 +36,11 @@ private const val TAG = "NaviWeatherMap"
 private const val SRC_ID = "weather-cities-src"
 private const val LAYER_ID = "weather-cities-layer"
 private const val HALO_LAYER_ID = "weather-cities-halo"
+
+/** Pixel offset above marker from UniFFI (`weather_map_icon_offset_*`). */
+private fun weatherIconOffsetXPx(): Float = weatherMapIconOffsetXPx().toFloat()
+
+private fun weatherIconOffsetYPx(): Float = weatherMapIconOffsetYPx().toFloat()
 
 private val weatherScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 private val weatherFetchGen = AtomicLong(0)
@@ -48,7 +55,7 @@ data class WeatherMapTickResult(
 )
 
 /**
- * Refresh city weather map symbols for the current camera.
+ * Refresh regional weather map symbols for the current camera.
  * No-op (clears layer) when plugin or map-symbols toggle is off, or zoom too high.
  */
 fun refreshWeatherMapSymbols(
@@ -256,6 +263,7 @@ private fun applyWeatherMapSymbols(
             CircleLayer(HALO_LAYER_ID, SRC_ID).withProperties(
                 PropertyFactory.circleRadius(18f),
                 PropertyFactory.circleColor("#FFFFFF"),
+                PropertyFactory.circleTranslate(arrayOf(weatherIconOffsetXPx(), weatherIconOffsetYPx())),
                 PropertyFactory.circleOpacity(
                     Expression.switchCase(
                         Expression.eq(Expression.get("stale"), Expression.literal(true)),
@@ -273,6 +281,7 @@ private fun applyWeatherMapSymbols(
             SymbolLayer(LAYER_ID, SRC_ID).withProperties(
                 PropertyFactory.iconImage(Expression.get("icon_image")),
                 PropertyFactory.iconSize(1.05f),
+                PropertyFactory.iconOffset(arrayOf(weatherIconOffsetXPx(), weatherIconOffsetYPx())),
                 PropertyFactory.iconAllowOverlap(true),
                 PropertyFactory.iconIgnorePlacement(true),
                 PropertyFactory.iconOpacity(

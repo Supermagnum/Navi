@@ -5,26 +5,31 @@
 //! regressing HUD upsert/nearest/meta semantics; a new table keeps the chip
 //! path unmodified.
 //!
-//! v1 settlement filter is `place:city` only (see `MAP_WEATHER_PLACE_KIND`).
+//! Regional map symbols (place-source backed): settlements (`place:city` /
+//! `town` / `village`), `place:island` points, `natural:peak`, and
+//! `mountain_pass:yes` nodes. Island relations and unnamed / misnamed road
+//! crossings that never appear in place-source are out of scope.
 //!
-//! # Throttle path (v1)
-//! City-only Ostlandet = 10 places. With the existing ~45 min jittered
-//! per-place interval and ~16 h active use: 10 × (16×60/45) ≈ **213 req/day**,
-//! well under Open-Meteo's 10k/day. Burst is paced to **at most one HTTPS
-//! fetch per map UI tick** (~15 s), so MET's ~20 req/s is never approached.
-//! Viewport-batching is deferred until town/village tiers are added.
+//! # Decision 2/3 — display / qualification constants
+//! - [`MAP_WEATHER_ZOOM_MAX`] = 12: visible at z12 and lower; hidden z13+.
+//! - [`MAP_WEATHER_ICON_OFFSET_Y_PX`] = -40: fixed pixel offset above the
+//!   place/peak marker so the icon never covers the dot or label.
+//! - [`MAP_WEATHER_MIN_PIXEL_SPACING`] = 56: keep the proven city declutter.
+//! - [`MAP_WEATHER_MAX_SYMBOLS`] = 48: soft display bound; priority + spacing
+//!   do the real thinning (hard cap 10 was city-only Ostlandet).
+//! - [`MAP_WEATHER_MIN_PEAK_ELE_M`] = 1000: qualify peaks with known elevation
+//!   at/above this; unknown `ele` is kept so partial indexes do not drop majors.
+//! - No island-area or settlement-population minimum (area not in index;
+//!   population is tie-break only).
 //!
-//! # Selection order (spacing + cap)
-//! Candidates are sorted by **distance to viewport center** (nearest first),
-//! then name, then osm_id. A single greedy pass then:
-//! 1. skips a candidate if it lands within [`MAP_WEATHER_MIN_PIXEL_SPACING`]
-//!    of an already-kept symbol, and
-//! 2. stops once [`MAP_WEATHER_MAX_SYMBOLS`] have been kept.
+//! # Throttle path
+//! Same ~45 min jittered per-place interval and at most one HTTPS fetch per
+//! map UI tick (~15 s). Thinning bounds on-screen icon count and request volume.
 //!
-//! Cap therefore applies **after** spacing rejection within the same pass
-//! (never "take first N then space" — that would waste slots on clusters).
-//! The place index has no population/rank column; alphabetical SQL order alone
-//! is **not** the product priority (that was the pre-fix accidental order).
+//! # Selection order (priority + spacing + soft cap)
+//! Candidates are sorted by weather priority rank (city → town → mountain
+//! pass → village/island → peak), then population / prominence / elevation
+//! within a rank. A greedy pass then applies pixel spacing and the soft cap.
 
 use anyhow::{Context, Result};
 use rusqlite::{params, Connection};
@@ -37,26 +42,38 @@ use crate::weather::throttle::{
     jittered_interval_secs, ThrottleConfig, DEFAULT_ACTIVE_INTERVAL_SECS,
 };
 
-/// OSM kind string for v1 map symbols — cities only; town/village are follow-ups.
+/// Legacy single-kind string kept for UniFFI compatibility; regional query uses
+/// [`MAP_WEATHER_PLACE_KINDS`].
 pub const MAP_WEATHER_PLACE_KIND: &str = "place:city";
 
+/// Kinds drawn on the regional weather-symbols layer (place-source index).
+pub const MAP_WEATHER_PLACE_KINDS: &[&str] = &[
+    "place:city",
+    "place:town",
+    "place:village",
+    "place:island",
+    "natural:peak",
+    "mountain_pass:yes",
+];
+
 /// Show map weather symbols only when MapLibre zoom is at or below this.
-///
-/// Ostlandet `place:city` (10) at a typical SM-P613 ~2000×1200 viewport centered
-/// on Oslo / mid-Ostlandet (Web Mercator pixel math, confirmed against place_index):
-/// - z5: 10 visible, min pairwise ~6.5 px → declutter keeps ~4
-/// - z6: 10 visible, min ~13 px → keeps ~5
-/// - z7: 10 visible, min ~26 px → keeps ~8
-/// - z8: ~3–9 visible depending on center, min ~52 px near Oslo → keeps up to 8
-/// - z9: 1–2 visible (HUD chip territory) — hide map symbols above z8
-pub const MAP_WEATHER_ZOOM_MAX: f64 = 8.0;
+pub const MAP_WEATHER_ZOOM_MAX: f64 = 12.0;
+
+/// Fixed horizontal pixel offset from the place/peak marker (MapLibre iconOffset).
+pub const MAP_WEATHER_ICON_OFFSET_X_PX: f64 = 0.0;
+
+/// Fixed vertical pixel offset (negative = above marker) so the icon clears
+/// the place dot / label / peak marker.
+pub const MAP_WEATHER_ICON_OFFSET_Y_PX: f64 = -40.0;
 
 /// Skip a symbol if it would land within this many screen pixels of one already kept.
-/// Slightly above z8 Oslo min-pair (~52 px) so dense clusters still drop extras.
 pub const MAP_WEATHER_MIN_PIXEL_SPACING: f64 = 56.0;
 
-/// Hard cap on symbols drawn in one viewport (city-only Ostlandet has 10).
-pub const MAP_WEATHER_MAX_SYMBOLS: usize = 10;
+/// Soft cap on symbols drawn in one viewport after priority + spacing.
+pub const MAP_WEATHER_MAX_SYMBOLS: usize = 48;
+
+/// Minimum known peak elevation (metres) to qualify `natural:peak` candidates.
+pub const MAP_WEATHER_MIN_PEAK_ELE_M: f64 = 1000.0;
 
 /// Product default: map weather symbols OFF even when the main weather plugin is ON.
 pub const MAP_WEATHER_SYMBOLS_DEFAULT_ENABLED: bool = false;
@@ -69,6 +86,19 @@ pub struct WeatherPlaceSample {
     pub sample: WeatherSample,
     /// Earliest unix time another network fetch is allowed for this place.
     pub next_fetch_unix: i64,
+}
+
+/// One place-index row considered for map weather symbols.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MapWeatherCandidate {
+    pub osm_id: i64,
+    pub name: String,
+    pub kind: String,
+    pub lat: f64,
+    pub lon: f64,
+    pub population: Option<i64>,
+    pub ele_m: Option<f64>,
+    pub prominence_m: Option<f64>,
 }
 
 pub struct WeatherPlaceCache {
@@ -206,7 +236,7 @@ pub fn apply_stale_flag(sample: &mut WeatherSample, now_unix: i64) {
     sample.stale = age > DEFAULT_ACTIVE_INTERVAL_SECS;
 }
 
-/// Fetch one city if due; otherwise return cached (possibly stale).
+/// Fetch one place if due; otherwise return cached (possibly stale).
 ///
 /// When `allow_network` is false, never opens a socket (used to pace at most one
 /// fetch per map UI tick while still painting cached symbols).
@@ -301,25 +331,106 @@ pub struct PlaceRefreshResult {
     pub place: Option<WeatherPlaceSample>,
 }
 
+/// Priority rank for thinning (lower = kept first).
+pub fn weather_priority_rank(kind: &str) -> u8 {
+    match kind {
+        "place:city" => 0,
+        "place:town" => 1,
+        "mountain_pass:yes" => 2,
+        "place:village" | "place:island" => 3,
+        "natural:peak" => 4,
+        _ => 255,
+    }
+}
+
+/// True when `kind` is eligible for the regional weather-symbols layer.
+pub fn is_map_weather_kind(kind: &str) -> bool {
+    MAP_WEATHER_PLACE_KINDS.contains(&kind)
+}
+
+/// Peak qualification: drop when elevation is known and below the minimum.
+/// Unknown elevation is kept so partial indexes do not hide major peaks.
+pub fn peak_qualifies_for_map_weather(kind: &str, ele_m: Option<f64>) -> bool {
+    if kind != "natural:peak" {
+        return true;
+    }
+    match ele_m {
+        Some(e) => e >= MAP_WEATHER_MIN_PEAK_ELE_M,
+        None => true,
+    }
+}
+
+/// Acceptance / fixture name match: exact (case-insensitive) or simple
+/// Norwegian definite-suffix alias (`Glittertind` ↔ `Glittertinden`).
+pub fn weather_place_names_match(required: &str, actual: &str) -> bool {
+    let a = required.trim().to_lowercase();
+    let b = actual.trim().to_lowercase();
+    if a.is_empty() || b.is_empty() {
+        return false;
+    }
+    if a == b {
+        return true;
+    }
+    if a.strip_suffix('n').is_some_and(|stem| stem == b)
+        || b.strip_suffix('n').is_some_and(|stem| stem == a)
+    {
+        return true;
+    }
+    if a.strip_suffix("en").is_some_and(|stem| stem == b)
+        || b.strip_suffix("en").is_some_and(|stem| stem == a)
+    {
+        return true;
+    }
+    false
+}
+
+fn metric_tie_break(c: &MapWeatherCandidate) -> (i64, i64) {
+    // Higher population / prominence / elevation wins (negate for ascending sort).
+    let pop = c.population.unwrap_or(0);
+    let prom = c.prominence_m.map(|v| (v * 100.0) as i64).unwrap_or(0);
+    let ele = c.ele_m.map(|v| (v * 100.0) as i64).unwrap_or(0);
+    match c.kind.as_str() {
+        "place:city" | "place:town" | "place:village" | "place:island" => (-pop, 0),
+        "natural:peak" | "mountain_pass:yes" => {
+            if prom != 0 {
+                (-prom, -ele)
+            } else {
+                (-ele, 0)
+            }
+        }
+        _ => (0, 0),
+    }
+}
+
+fn candidate_sort_key(c: &MapWeatherCandidate) -> (u8, i64, i64, &str, i64) {
+    let (m0, m1) = metric_tie_break(c);
+    (
+        weather_priority_rank(&c.kind),
+        m0,
+        m1,
+        c.name.as_str(),
+        c.osm_id,
+    )
+}
+
 /// Declutter: keep up to `max` places with min screen-pixel spacing at `zoom`.
 ///
-/// **Input must already be priority-ordered** (nearest-to-center first). This
-/// function only applies the greedy spacing filter and hard cap — it does not
-/// re-rank. Prefer [`select_map_weather_places`] at call sites.
+/// **Input must already be priority-ordered**. This function only applies the
+/// greedy spacing filter and soft cap — it does not re-rank.
 pub fn declutter_places_by_pixel_spacing(
-    places: &[(i64, String, f64, f64)],
+    places: &[MapWeatherCandidate],
     zoom: f64,
     min_pixel_spacing: f64,
     max: usize,
-) -> Vec<(i64, String, f64, f64)> {
-    let mut kept: Vec<(i64, String, f64, f64)> = Vec::new();
+) -> Vec<MapWeatherCandidate> {
+    let mut kept: Vec<MapWeatherCandidate> = Vec::new();
     for p in places {
         if kept.len() >= max {
             break;
         }
         let ok = kept
             .iter()
-            .all(|k| pixel_distance(p.2, p.3, k.2, k.3, zoom) >= min_pixel_spacing);
+            .all(|k| pixel_distance(p.lat, p.lon, k.lat, k.lon, zoom) >= min_pixel_spacing);
         if ok {
             kept.push(p.clone());
         }
@@ -327,27 +438,45 @@ pub fn declutter_places_by_pixel_spacing(
     kept
 }
 
-/// Rank by distance to viewport center, then apply spacing + cap greedily.
-///
-/// See module docs for the intended priority. `center_*` is typically the
-/// midpoint of the visible lat/lon bbox.
+/// Rank by weather priority + metrics, then apply spacing + soft cap.
 pub fn select_map_weather_places(
-    places: &[(i64, String, f64, f64)],
-    center_lat: f64,
-    center_lon: f64,
+    places: &[MapWeatherCandidate],
     zoom: f64,
     min_pixel_spacing: f64,
     max: usize,
-) -> Vec<(i64, String, f64, f64)> {
-    let mut ranked = places.to_vec();
+) -> Vec<MapWeatherCandidate> {
+    let mut ranked: Vec<MapWeatherCandidate> = places
+        .iter()
+        .filter(|c| is_map_weather_kind(&c.kind))
+        .filter(|c| peak_qualifies_for_map_weather(&c.kind, c.ele_m))
+        .cloned()
+        .collect();
     ranked.sort_by(|a, b| {
-        let da = crate::tracks::haversine_km(center_lat, center_lon, a.2, a.3);
-        let db = crate::tracks::haversine_km(center_lat, center_lon, b.2, b.3);
-        da.total_cmp(&db)
-            .then_with(|| a.1.cmp(&b.1))
-            .then_with(|| a.0.cmp(&b.0))
+        let ka = candidate_sort_key(a);
+        let kb = candidate_sort_key(b);
+        ka.0.cmp(&kb.0)
+            .then_with(|| ka.1.cmp(&kb.1))
+            .then_with(|| ka.2.cmp(&kb.2))
+            .then_with(|| ka.3.cmp(kb.3))
+            .then_with(|| ka.4.cmp(&kb.4))
     });
     declutter_places_by_pixel_spacing(&ranked, zoom, min_pixel_spacing, max)
+}
+
+/// Convert a fixed pixel offset at `zoom` into a lat/lon delta (for renderers
+/// that only accept geographic positions). Not used for MapLibre (iconOffset).
+pub fn offset_lat_lon_by_pixels(
+    lat: f64,
+    lon: f64,
+    zoom: f64,
+    dx_px: f64,
+    dy_px: f64,
+) -> (f64, f64) {
+    let scale = 512.0 * 2f64.powf(zoom);
+    let (x, y) = mercator_norm(lat, lon);
+    let nx = x + dx_px / scale;
+    let ny = y + dy_px / scale;
+    mercator_norm_inv(nx, ny)
 }
 
 fn pixel_distance(lat1: f64, lon1: f64, lat2: f64, lon2: f64, zoom: f64) -> f64 {
@@ -365,6 +494,13 @@ fn mercator_norm(lat: f64, lon: f64) -> (f64, f64) {
     (x, y)
 }
 
+fn mercator_norm_inv(x: f64, y: f64) -> (f64, f64) {
+    let lon = x * 360.0 - 180.0;
+    let n = std::f64::consts::PI * (1.0 - 2.0 * y);
+    let lat = (2.0 * n.exp().atan() - std::f64::consts::FRAC_PI_2).to_degrees();
+    (lat, lon)
+}
+
 #[allow(dead_code)]
 fn _provider_diag_ok(p: ProviderId) -> bool {
     !p.as_diag_str().contains("yr")
@@ -374,23 +510,76 @@ fn _provider_diag_ok(p: ProviderId) -> bool {
 mod tests {
     use super::*;
 
+    fn cand(
+        id: i64,
+        name: &str,
+        kind: &str,
+        lat: f64,
+        lon: f64,
+        pop: Option<i64>,
+        ele: Option<f64>,
+        prom: Option<f64>,
+    ) -> MapWeatherCandidate {
+        MapWeatherCandidate {
+            osm_id: id,
+            name: name.into(),
+            kind: kind.into(),
+            lat,
+            lon,
+            population: pop,
+            ele_m: ele,
+            prominence_m: prom,
+        }
+    }
+
     #[test]
     fn map_weather_symbols_default_off() {
-        // Guard: product default must stay opt-in (same class as WeatherPluginDefaultOffTest).
         const _: () = assert!(!MAP_WEATHER_SYMBOLS_DEFAULT_ENABLED);
     }
 
     #[test]
-    fn place_kind_is_city_only() {
-        assert_eq!(MAP_WEATHER_PLACE_KIND, "place:city");
-        assert!(!MAP_WEATHER_PLACE_KIND.contains("town"));
-        assert!(!MAP_WEATHER_PLACE_KIND.contains("village"));
+    fn zoom_max_is_twelve() {
+        assert_eq!(MAP_WEATHER_ZOOM_MAX, 12.0);
+    }
+
+    #[test]
+    fn icon_offset_named_constants() {
+        assert_eq!(MAP_WEATHER_ICON_OFFSET_X_PX, 0.0);
+        assert_eq!(MAP_WEATHER_ICON_OFFSET_Y_PX, -40.0);
+    }
+
+    #[test]
+    fn regional_kinds_include_town_village_island_peak_pass() {
+        assert!(is_map_weather_kind("place:city"));
+        assert!(is_map_weather_kind("place:town"));
+        assert!(is_map_weather_kind("place:village"));
+        assert!(is_map_weather_kind("place:island"));
+        assert!(is_map_weather_kind("natural:peak"));
+        assert!(is_map_weather_kind("mountain_pass:yes"));
+        assert!(!is_map_weather_kind("place:islet"));
+        assert!(!is_map_weather_kind("amenity:cafe"));
+    }
+
+    #[test]
+    fn peak_ele_threshold() {
+        assert!(peak_qualifies_for_map_weather("natural:peak", Some(1000.0)));
+        assert!(peak_qualifies_for_map_weather("natural:peak", Some(2469.0)));
+        assert!(!peak_qualifies_for_map_weather("natural:peak", Some(999.0)));
+        assert!(peak_qualifies_for_map_weather("natural:peak", None));
+        assert!(peak_qualifies_for_map_weather("place:city", Some(10.0)));
+    }
+
+    #[test]
+    fn glittertind_alias_match() {
+        assert!(weather_place_names_match("Glittertind", "Glittertinden"));
+        assert!(weather_place_names_match("Glittertinden", "Glittertind"));
+        assert!(weather_place_names_match("Snøhetta", "Snøhetta"));
+        assert!(!weather_place_names_match("Galdhøpiggen", "Glittertinden"));
     }
 
     #[test]
     fn place_cache_independent_of_hud_row() {
         let path = tempfile::NamedTempFile::new().unwrap();
-        // HUD + place caches share file; HUD path uses WeatherCache.
         let hud = crate::weather::WeatherCache::open(path.path()).unwrap();
         let places = WeatherPlaceCache::open(path.path()).unwrap();
         let s = WeatherSample {
@@ -412,7 +601,7 @@ mod tests {
             .upsert(&WeatherPlaceSample {
                 place_osm_id: 42,
                 name: "Oslo".into(),
-                kind: MAP_WEATHER_PLACE_KIND.into(),
+                kind: "place:city".into(),
                 sample: WeatherSample {
                     icon_slug: "rain".into(),
                     ..s.clone()
@@ -425,103 +614,128 @@ mod tests {
     }
 
     #[test]
+    fn priority_city_beats_nearby_peak() {
+        // Same spot: city must win over peak under spacing.
+        let places = vec![
+            cand(
+                1,
+                "Peak",
+                "natural:peak",
+                60.0,
+                10.0,
+                None,
+                Some(2000.0),
+                Some(1500.0),
+            ),
+            cand(
+                2,
+                "Town",
+                "place:city",
+                60.0,
+                10.0,
+                Some(100_000),
+                None,
+                None,
+            ),
+        ];
+        let kept = select_map_weather_places(&places, 12.0, 56.0, 10);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].osm_id, 2);
+        assert_eq!(kept[0].kind, "place:city");
+    }
+
+    #[test]
+    fn priority_order_across_kinds() {
+        // Well-spaced so only priority order matters for the first few.
+        let places = vec![
+            cand(
+                1,
+                "PeakA",
+                "natural:peak",
+                61.0,
+                8.0,
+                None,
+                Some(2400.0),
+                None,
+            ),
+            cand(
+                2,
+                "Pass",
+                "mountain_pass:yes",
+                61.4,
+                8.8,
+                None,
+                Some(1389.0),
+                None,
+            ),
+            cand(
+                3,
+                "Vil",
+                "place:village",
+                60.7,
+                10.8,
+                Some(2000),
+                None,
+                None,
+            ),
+            cand(4, "Twn", "place:town", 60.7, 10.6, Some(8000), None, None),
+            cand(
+                5,
+                "City",
+                "place:city",
+                59.9,
+                10.7,
+                Some(700_000),
+                None,
+                None,
+            ),
+        ];
+        let kept = select_map_weather_places(&places, 8.0, 1.0, 5);
+        let kinds: Vec<&str> = kept.iter().map(|c| c.kind.as_str()).collect();
+        assert_eq!(
+            kinds,
+            vec![
+                "place:city",
+                "place:town",
+                "mountain_pass:yes",
+                "place:village",
+                "natural:peak",
+            ]
+        );
+    }
+
+    #[test]
     fn declutter_drops_close_neighbours() {
         let places = vec![
-            (1, "A".into(), 59.14, 9.65),
-            (2, "B".into(), 59.21, 9.61), // close to A at low zoom
-            (3, "C".into(), 60.79, 11.07),
+            cand(1, "A", "place:city", 59.14, 9.65, Some(1), None, None),
+            cand(2, "B", "place:city", 59.21, 9.61, Some(1), None, None),
+            cand(3, "C", "place:city", 60.79, 11.07, Some(1), None, None),
         ];
         let kept = declutter_places_by_pixel_spacing(&places, 5.0, 56.0, 10);
         assert!(kept.len() < places.len());
-        assert!(kept.iter().any(|p| p.0 == 1) || kept.iter().any(|p| p.0 == 2));
-        assert!(kept.iter().any(|p| p.0 == 3));
+        assert!(kept.iter().any(|p| p.osm_id == 1) || kept.iter().any(|p| p.osm_id == 2));
+        assert!(kept.iter().any(|p| p.osm_id == 3));
     }
 
-    /// Cap-trimming with >10 well-spaced cities: nearest-to-center win.
-    ///
-    /// Approach (a): synthetic list of 15 cities (production cap stays 10).
-    /// Places sit on a coarse grid so pairwise pixel distance at z=8 exceeds
-    /// 56px — only the count cap fires, not spacing.
     #[test]
-    fn cap_trimming_keeps_nearest_to_center() {
-        // 15 cities on a ~0.8° grid around (60, 10); at z=8 spacing >> 56px.
+    fn soft_cap_trims_after_priority() {
         let mut places = Vec::new();
-        let mut id = 1i64;
-        for i in 0..5 {
-            for j in 0..3 {
-                let lat = 58.5 + f64::from(i) * 0.8;
-                let lon = 8.5 + f64::from(j) * 0.8;
-                // Names reverse-alphabetical so SQL/name order would differ from
-                // distance order if we accidentally used name priority.
-                let name = format!("City{:02}", 20 - id);
-                places.push((id, name, lat, lon));
-                id += 1;
-            }
+        for i in 0..20 {
+            places.push(cand(
+                i,
+                &format!("City{i}"),
+                "place:city",
+                58.0 + f64::from(i as i32) * 0.5,
+                8.0 + f64::from(i as i32) * 0.5,
+                Some(1000 + i),
+                None,
+                None,
+            ));
         }
-        assert_eq!(places.len(), 15);
-
-        let center_lat = 60.1;
-        let center_lon = 9.3;
-        let kept = select_map_weather_places(&places, center_lat, center_lon, 8.0, 56.0, 10);
-        assert_eq!(
-            kept.len(),
-            10,
-            "cap must trim 15 well-spaced cities down to 10"
-        );
-
-        // Expected: the 10 nearest by haversine to center.
-        let mut by_dist = places.clone();
-        by_dist.sort_by(|a, b| {
-            let da = crate::tracks::haversine_km(center_lat, center_lon, a.2, a.3);
-            let db = crate::tracks::haversine_km(center_lat, center_lon, b.2, b.3);
-            da.total_cmp(&db)
-                .then_with(|| a.1.cmp(&b.1))
-                .then_with(|| a.0.cmp(&b.0))
-        });
-        let expected_ids: Vec<i64> = by_dist.iter().take(10).map(|p| p.0).collect();
-        let kept_ids: Vec<i64> = kept.iter().map(|p| p.0).collect();
-        assert_eq!(
-            kept_ids, expected_ids,
-            "survivors must be the 10 nearest to viewport center, not name/hash order"
-        );
-
-        // Far corner city farthest from center must be among the five dropped.
-        let farthest_id = by_dist.last().unwrap().0;
-        assert!(
-            !kept_ids.contains(&farthest_id),
-            "farthest city id={farthest_id} must be cap-trimmed"
-        );
-    }
-
-    /// Spacing runs inside the same greedy pass as the cap: a near-center
-    /// twin that fails spacing does not consume a cap slot, so a farther
-    /// but spaced city can still be kept.
-    #[test]
-    fn spacing_before_cap_frees_slots_for_farther_places() {
-        // Center at (60, 10). A is nearest; A_twin is ~same spot (spacing reject);
-        // B..K are farther but well spaced — with cap=3 we should get A,B,C
-        // (not A + only two of the far set after wasting a slot on A_twin).
-        let places = vec![
-            (100, "Z_far_c".into(), 61.5, 11.5),
-            (101, "Y_far_b".into(), 61.0, 11.0),
-            (102, "X_far_a".into(), 60.5, 10.5),
-            (1, "A_near".into(), 60.00, 10.00),
-            (2, "A_twin".into(), 60.001, 10.001), // within 56px of A at z=8
-            (103, "W_far_d".into(), 62.0, 12.0),
-        ];
-        let kept = select_map_weather_places(&places, 60.0, 10.0, 8.0, 56.0, 3);
-        let ids: Vec<i64> = kept.iter().map(|p| p.0).collect();
-        assert_eq!(kept.len(), 3);
-        assert_eq!(ids[0], 1, "nearest A must be first");
-        assert!(
-            !ids.contains(&2),
-            "A_twin must be spacing-rejected, not kept under the cap"
-        );
-        assert_eq!(
-            ids,
-            vec![1, 102, 101],
-            "after A, next nearest spaced cities fill remaining cap slots"
-        );
+        let kept = select_map_weather_places(&places, 8.0, 1.0, 10);
+        assert_eq!(kept.len(), 10);
+        // Higher population first within city rank.
+        assert!(kept[0].population >= kept[1].population);
     }
 
     #[test]
@@ -529,7 +743,7 @@ mod tests {
         let p = WeatherPlaceSample {
             place_osm_id: 1,
             name: "Hamar".into(),
-            kind: MAP_WEATHER_PLACE_KIND.into(),
+            kind: "place:city".into(),
             sample: WeatherSample {
                 lat: 60.8,
                 lon: 11.0,
@@ -549,5 +763,12 @@ mod tests {
         assert!(!place_fetch_due(Some(&p), 1500));
         assert!(place_fetch_due(Some(&p), 2000));
         assert!(place_fetch_due(None, 0));
+    }
+
+    #[test]
+    fn offset_pixels_moves_north_for_negative_y() {
+        let (lat, lon) = offset_lat_lon_by_pixels(60.0, 10.0, 12.0, 0.0, -40.0);
+        assert!((lon - 10.0).abs() < 1e-9, "x offset 0 must keep lon: {lon}");
+        assert!(lat > 60.0, "negative y (up) must increase lat: {lat}");
     }
 }
