@@ -3321,7 +3321,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_navi_checksum_func_comaps_session_is_open() and 0xFFFF) != 49896) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_comaps_session_open() and 0xFFFF) != 41223) {
+    if ((lib.uniffi_navi_checksum_func_comaps_session_open() and 0xFFFF) != 11420) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_navi_checksum_func_comaps_session_route() and 0xFFFF) != 14242) {
@@ -14173,6 +14173,11 @@ public object FfiConverterSequenceSequenceOptionalString: FfiConverterRustBuffer
         /**
          * Open a persistent CoMaps session (cold init + MWM register). Call
          * [`comaps_session_route`] then [`comaps_session_close`].
+         *
+         * Re-open (leaf download / release switch) keeps the previous session until
+         * native init succeeds. `ComapsRouter::drop` calls native shutdown; dropping the
+         * old handle after a successful init would tear down the new RoutesBuilder, so
+         * a replaced previous handle is forgotten (not Dropped) on success.
          */ fun `comapsSessionOpen`(`storagePath`: kotlin.String, `writablePath`: kotlin.String, `sidecarDir`: kotlin.String?, `loadWetlandSidecars`: kotlin.Boolean): FfiComapsSessionOpen {
             return FfiConverterTypeFfiComapsSessionOpen.lift(
     uniffiRustCall() { _status ->

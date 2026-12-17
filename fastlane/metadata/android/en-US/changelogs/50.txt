@@ -1,0 +1,1 @@
+Harden CoMaps routing session reopen after MWM install: track lastFailure, retry open with ensureOpenWithRetry, compare openKey vs session-open state, surface download failures, and swap the native session safely.

@@ -188,7 +188,7 @@ object LongTripMwmSupport {
                     TAG,
                     "MWM install reported fail but leaves present for $geofabrikPath",
                 )
-                return ComapsSessionBootstrap.ensureOpen(context, force = false)
+                return ComapsSessionBootstrap.ensureOpenWithRetry(context, force = true)
             }
             Log.w(TAG, "MWM install failed for $geofabrikPath — PBF fallback")
             return false

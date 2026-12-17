@@ -1,6 +1,7 @@
 package no.navi.app
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -14,6 +15,13 @@ import java.io.File
 class ComapsSessionBootstrapMirrorTest {
     @get:Rule
     val tmp = TemporaryFolder()
+
+    @Test
+    fun lastFailure_andEnsureOpenWithRetry_areExposed() {
+        // JVM unit tests never open a native session; the APIs must still be callable.
+        assertNull(ComapsSessionBootstrap.lastFailure())
+        assertTrue(!ComapsSessionBootstrap.isOpen())
+    }
 
     @Test
     fun mirrorLeavesInto_copiesMissingLeavesAndSkipsSameSize() {

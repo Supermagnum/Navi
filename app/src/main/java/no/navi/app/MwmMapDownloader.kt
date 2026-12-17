@@ -256,12 +256,13 @@ object MwmMapDownloader {
             }
             if (leavesPresent(dir, leafIds)) {
                 Log.i(TAG, "installBlocking after wait: leaves present for $label")
-                return ComapsSessionBootstrap.ensureOpen(app, force = false)
+                // Leaves may have just landed; force re-scan / re-open.
+                return ComapsSessionBootstrap.ensureOpenWithRetry(app, force = true)
             }
             if (!runningFlag.compareAndSet(false, true)) {
                 Log.w(TAG, "installBlocking still busy after wait ($label)")
                 return leavesPresent(dir, leafIds) &&
-                    ComapsSessionBootstrap.ensureOpen(app, force = false)
+                    ComapsSessionBootstrap.ensureOpenWithRetry(app, force = true)
             }
         }
         val path = geofabrikPath.trim().trim('/')
@@ -307,9 +308,18 @@ object MwmMapDownloader {
         var msg = res?.error ?: ""
         if (ok) {
             // Re-scan + re-open the router (also loads the new wetland sidecars), then let the
-            // live drape register the new leaves. No restart.
-            ok = ComapsSessionBootstrap.ensureOpen(app, force = true)
-            if (!ok) msg = "Maps installed but the routing session did not reopen"
+            // live drape register the new leaves. No restart. Retry covers staging /
+            // AssetManager one-shot races after a long download.
+            ok = ComapsSessionBootstrap.ensureOpenWithRetry(app, force = true)
+            if (!ok) {
+                val detail = ComapsSessionBootstrap.lastFailure()?.trim().orEmpty()
+                msg =
+                    if (detail.isNotEmpty()) {
+                        "Maps installed but the routing session did not reopen: $detail"
+                    } else {
+                        "Maps installed but the routing session did not reopen"
+                    }
+            }
         }
         Log.i(
             TAG,

@@ -1389,7 +1389,7 @@ object RegionDownloadBackground {
         if (!pendingComapsSessionRefresh.compareAndSet(true, false)) return
         val sessionOk =
             runCatching {
-                ComapsSessionBootstrap.ensureOpen(context, force = true)
+                ComapsSessionBootstrap.ensureOpenWithRetry(context, force = true)
             }.getOrDefault(false)
         if (sessionOk) {
             runCatching {

@@ -206,6 +206,11 @@ pub struct FfiComapsSessionOpen {
 
 /// Open a persistent CoMaps session (cold init + MWM register). Call
 /// [`comaps_session_route`] then [`comaps_session_close`].
+///
+/// Re-open (leaf download / release switch) keeps the previous session until
+/// native init succeeds. `ComapsRouter::drop` calls native shutdown; dropping the
+/// old handle after a successful init would tear down the new RoutesBuilder, so
+/// a replaced previous handle is forgotten (not Dropped) on success.
 #[uniffi::export]
 pub fn comaps_session_open(
     storage_path: String,
@@ -214,15 +219,14 @@ pub fn comaps_session_open(
     load_wetland_sidecars: bool,
 ) -> FfiComapsSessionOpen {
     let t0 = Instant::now();
-    // Drop the previous router first: `ComapsRouter::drop` shuts the native session down, which
-    // would otherwise tear down the router built below when a re-open replaces the old one
-    // (leaf download / release switch).
-    if let Ok(mut g) = SESSION.lock() {
-        *g = None;
-    }
+    // Park the previous router without Drop: init replaces the native builder;
+    // Drop(previous) after that would shutdown the new one.
+    let previous = SESSION.lock().ok().and_then(|mut g| g.take());
+
     let router = match ComapsRouter::init(&storage_path, &writable_path, sidecar_dir.as_deref()) {
         Ok(r) => r,
         Err(ComapsRouterError::Unavailable) => {
+            restore_session(previous);
             return FfiComapsSessionOpen {
                 ok: false,
                 init_ms: 0.0,
@@ -232,6 +236,9 @@ pub fn comaps_session_open(
             };
         }
         Err(e) => {
+            // Native init did not replace the builder (or failed before assign):
+            // put the previous session back so routing stays live.
+            restore_session(previous);
             return FfiComapsSessionOpen {
                 ok: false,
                 init_ms: t0.elapsed().as_secs_f64() * 1000.0,
@@ -241,9 +248,13 @@ pub fn comaps_session_open(
             };
         }
     };
+    // Init replaced the native builder; previous must not Drop/shutdown.
     let init_ms = t0.elapsed().as_secs_f64() * 1000.0;
     let t1 = Instant::now();
     if let Err(e) = router.register_mwms() {
+        // Drop the new router (native shutdown). Previous is already stale.
+        drop(router);
+        std::mem::forget(previous);
         return FfiComapsSessionOpen {
             ok: false,
             init_ms,
@@ -264,6 +275,7 @@ pub fn comaps_session_open(
     match SESSION.lock() {
         Ok(mut g) => {
             *g = Some(router);
+            std::mem::forget(previous);
             FfiComapsSessionOpen {
                 ok: true,
                 init_ms,
@@ -272,13 +284,26 @@ pub fn comaps_session_open(
                 error_message: None,
             }
         }
-        Err(_) => FfiComapsSessionOpen {
-            ok: false,
-            init_ms,
-            register_ms,
-            sidecars_loaded,
-            error_message: Some("session mutex poisoned".into()),
-        },
+        Err(_) => {
+            drop(router);
+            std::mem::forget(previous);
+            FfiComapsSessionOpen {
+                ok: false,
+                init_ms,
+                register_ms,
+                sidecars_loaded,
+                error_message: Some("session mutex poisoned".into()),
+            }
+        }
+    }
+}
+
+fn restore_session(previous: Option<ComapsRouter>) {
+    if let Ok(mut g) = SESSION.lock() {
+        *g = previous;
+    } else {
+        // Mutex poisoned: avoid Drop→shutdown racing a half-open native state.
+        std::mem::forget(previous);
     }
 }
 

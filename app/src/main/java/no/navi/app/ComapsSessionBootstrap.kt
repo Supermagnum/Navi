@@ -6,6 +6,7 @@ import android.system.OsConstants
 import android.util.Log
 import org.json.JSONObject
 import uniffi.navi.comapsNativeAvailable
+import uniffi.navi.comapsSessionIsOpen
 import uniffi.navi.comapsSessionOpen
 import java.io.File
 import java.util.concurrent.Executors
@@ -90,8 +91,15 @@ object ComapsSessionBootstrap {
     @Volatile
     private var openKey: String? = null
 
+    /** Last [ensureOpen] / [openInternal] failure reason (for UI); null after a successful open. */
+    @Volatile
+    private var lastFailure: String? = null
+
     /** True while the session opened by this bootstrap is believed to be live. */
-    fun isOpen(): Boolean = openKey != null
+    fun isOpen(): Boolean = openKey != null && runCatching { comapsSessionIsOpen() }.getOrDefault(false)
+
+    /** Most recent open failure detail, or null when the last open succeeded / never failed. */
+    fun lastFailure(): String? = lastFailure
 
     /**
      * True when the active release's country leaves are visible to CoMaps under
@@ -155,70 +163,111 @@ object ComapsSessionBootstrap {
                 executor.submit(java.util.concurrent.Callable { openInternal(app, force) }).get()
             }
         } catch (t: Throwable) {
+            lastFailure = t.message?.takeIf { it.isNotBlank() } ?: t.javaClass.simpleName
             Log.w(TAG, "session open failed", t)
             false
         }
+
+    /**
+     * [ensureOpen] with short retries — used after leaf install where staging /
+     * AssetManager races can yield a one-shot false negative.
+     */
+    fun ensureOpenWithRetry(
+        context: Context,
+        force: Boolean = true,
+        attempts: Int = 3,
+        delayMs: Long = 400L,
+    ): Boolean {
+        val n = attempts.coerceAtLeast(1)
+        repeat(n) { i ->
+            if (ensureOpen(context, force = force || i > 0)) return true
+            if (i < n - 1) {
+                try {
+                    Thread.sleep(delayMs.coerceAtLeast(50L))
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    return false
+                }
+            }
+        }
+        return false
+    }
+
+    private fun failOpen(
+        reason: String,
+        warn: Boolean = false,
+    ): Boolean {
+        lastFailure = reason
+        if (warn) Log.w(TAG, reason) else Log.i(TAG, reason)
+        return false
+    }
 
     private fun openInternal(
         ctx: Context,
         force: Boolean,
     ): Boolean {
-        if (!MwmClientBootstrap.isEnabled()) return false
+        if (!MwmClientBootstrap.isEnabled()) return failOpen("MWM client disabled")
         if (!MwmClientBootstrap.nativeLoaded) {
-            Log.i(TAG, "skip: liborganicmaps not loaded")
-            return false
+            return failOpen("liborganicmaps not loaded")
         }
         if (!comapsNativeAvailable()) {
-            Log.i(TAG, "skip: CoMaps native core not linked")
-            return false
+            return failOpen("CoMaps native core not linked")
         }
         val root = MwmDataDir.mwmRoot(ctx)
         val version = readVersion(File(root, ACTIVE_FILE))
         if (version == null) {
-            Log.i(TAG, "skip: no active MWM release under ${root.absolutePath}")
-            return false
+            return failOpen("no active MWM release under ${root.absolutePath}")
         }
         if (!VERSION_DIR.matches(version)) {
-            Log.w(TAG, "skip: release '$version' is not a CoMaps version dir (1-6 digits)")
-            return false
+            return failOpen("release '$version' is not a CoMaps version dir (1-6 digits)", warn = true)
         }
         val worldVersion = readVersion(File(root, WORLD_RELEASE_FILE))
         if (worldVersion != version || !File(root, WORLD_MWM_FILE).isFile) {
-            Log.w(TAG, "skip: World overlays do not match active=$version world=$worldVersion")
-            return false
+            return failOpen(
+                "World overlays do not match active=$version world=$worldVersion",
+                warn = true,
+            )
         }
         val leaves =
             File(root, "releases/$version/leaves")
                 .listFiles { f -> f.isFile && f.name.endsWith(".mwm") }
                 .orEmpty()
         if (leaves.isEmpty()) {
-            Log.i(TAG, "skip: no leaf MWMs in ${root.absolutePath}/releases/$version/leaves")
-            return false
+            return failOpen("no leaf MWMs in ${root.absolutePath}/releases/$version/leaves")
         }
         synchronized(lock) {
             val key = "${root.absolutePath}|$version|${leaves.size}|${leaves.maxOf { it.lastModified() }}"
-            if (!force && key == openKey && exposedLeafCount(root, version) > 0) return true
+            val nativeOpen = runCatching { comapsSessionIsOpen() }.getOrDefault(false)
+            // openKey alone can desync after a failed re-open cleared the native session.
+            if (!force && key == openKey && exposedLeafCount(root, version) > 0 && nativeOpen) {
+                lastFailure = null
+                return true
+            }
             val drapeScanVersion = readAssetCountriesVersion(ctx)
             if (!linkActiveRelease(root, version, leaves, drapeScanVersion)) {
                 openKey = null
-                Log.w(
-                    TAG,
-                    "skip: could not expose release $version leaves under ${root.absolutePath}/$version " +
+                return failOpen(
+                    "could not expose release $version leaves under ${root.absolutePath}/$version " +
                         "(symlink and mirror both failed)",
+                    warn = true,
                 )
-                return false
             }
             val exposed = exposedLeafCount(root, version)
             if (exposed <= 0) {
                 openKey = null
-                Log.w(
-                    TAG,
-                    "skip: ${root.absolutePath}/$version has no country .mwm files after link/mirror " +
+                return failOpen(
+                    "${root.absolutePath}/$version has no country .mwm files after link/mirror " +
                         "(source leaves=${leaves.size})",
+                    warn = true,
                 )
+            }
+            if (!stageResources(ctx, root)) {
+                openKey = null
+                if (lastFailure.isNullOrBlank()) {
+                    lastFailure = "staging CoMaps resources failed"
+                }
                 return false
             }
-            if (!stageResources(ctx, root)) return false
             // CoMaps refuses to scan a version directory newer than countries.txt
             // "v". The APK asset is often an older release than the leaves just
             // downloaded, which leaves the map as World-only (no cities, streets,
@@ -262,6 +311,7 @@ object ComapsSessionBootstrap {
                 )
             if (res.ok) {
                 openKey = key
+                lastFailure = null
                 Log.i(
                     TAG,
                     "session open ok root=${root.absolutePath} release=$version leaves=${leaves.size} " +
@@ -279,7 +329,9 @@ object ComapsSessionBootstrap {
                 }
             } else {
                 openKey = null
-                Log.w(TAG, "session open failed root=${root.absolutePath} release=$version: ${res.errorMessage}")
+                val detail = res.errorMessage?.takeIf { it.isNotBlank() } ?: "native session open failed"
+                lastFailure = detail
+                Log.w(TAG, "session open failed root=${root.absolutePath} release=$version: $detail")
             }
             return res.ok
         }
@@ -519,7 +571,8 @@ object ComapsSessionBootstrap {
         val fromRoot = legacy.isEmpty()
         val names = if (fromRoot) ROOT_ASSETS else legacy
         if (names.isEmpty()) {
-            Log.w(TAG, "skip: CoMaps resources missing in the APK (comaps-data empty)")
+            lastFailure = "CoMaps resources missing in the APK (comaps-data empty)"
+            Log.w(TAG, "skip: $lastFailure")
             return false
         }
         if (fromRoot) {
@@ -550,11 +603,10 @@ object ComapsSessionBootstrap {
         val needFromApk = if (current) missing else names
         val absent = needFromApk.filter { name -> !assetAvailable(ctx, "$assetBase$name") }
         if (absent.isNotEmpty()) {
-            Log.w(
-                TAG,
-                "skip: CoMaps resources missing in the APK (comaps-data=${legacy.size}, " +
-                    "need=${needFromApk.size}, absent=${absent.joinToString()})",
-            )
+            lastFailure =
+                "CoMaps resources missing in the APK (comaps-data=${legacy.size}, " +
+                "need=${needFromApk.size}, absent=${absent.joinToString()})"
+            Log.w(TAG, "skip: $lastFailure")
             return false
         }
         return runCatching {
@@ -562,7 +614,9 @@ object ComapsSessionBootstrap {
             stampFile.writeText(stamp)
             true
         }.getOrElse {
-            Log.w(TAG, "staging $ASSET_DIR into ${root.absolutePath} failed", it)
+            val reason = "staging $ASSET_DIR into ${root.absolutePath} failed: ${it.message}"
+            lastFailure = reason
+            Log.w(TAG, reason, it)
             false
         }
     }
