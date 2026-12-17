@@ -12,4 +12,6 @@
 <li>GPS follow, and north-up / compass / direction-of-travel map rotation</li>
 <li>Optional experimental 3D hill shading and map tilt</li>
 </ul>
+<p><b>Optional CAT radio:</b> Opt-in amateur repeater support and radio control (Hamlib or native Benshi Bluetooth). Look up repeaters near you, auto-tune VFO A, and follow linked networks. Navi never transmits. You may listen, but do not transmit without an amateur radio licence.</p>
+<p>For a full list of features, read https://github.com/Supermagnum/Navi#plugins</p>
 <p>Navi is free and open source (GPL-3.0-or-later). There are no ads and no tracking. Network use is for downloads and updates you choose — not for silent data collection.</p>
