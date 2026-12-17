@@ -22,10 +22,14 @@ pub use map::{
 };
 pub use nordic::in_nordic_arctic;
 pub use places::{
-    apply_stale_flag, declutter_places_by_pixel_spacing, place_fetch_due, refresh_place_if_allowed,
-    select_map_weather_places, PlaceRefreshResult, WeatherPlaceCache, WeatherPlaceSample,
-    MAP_WEATHER_MAX_SYMBOLS, MAP_WEATHER_MIN_PIXEL_SPACING, MAP_WEATHER_PLACE_KIND,
-    MAP_WEATHER_SYMBOLS_DEFAULT_ENABLED, MAP_WEATHER_ZOOM_MAX,
+    apply_stale_flag, declutter_places_by_pixel_spacing, is_map_weather_kind,
+    offset_lat_lon_by_pixels, peak_qualifies_for_map_weather, place_fetch_due,
+    refresh_place_if_allowed, select_map_weather_places, weather_place_names_match,
+    weather_priority_rank, MapWeatherCandidate, PlaceRefreshResult, WeatherPlaceCache,
+    WeatherPlaceSample, MAP_WEATHER_ICON_OFFSET_X_PX, MAP_WEATHER_ICON_OFFSET_Y_PX,
+    MAP_WEATHER_MAX_SYMBOLS, MAP_WEATHER_MIN_PEAK_ELE_M, MAP_WEATHER_MIN_PIXEL_SPACING,
+    MAP_WEATHER_PLACE_KIND, MAP_WEATHER_PLACE_KINDS, MAP_WEATHER_SYMBOLS_DEFAULT_ENABLED,
+    MAP_WEATHER_ZOOM_MAX,
 };
 pub use providers::{
     fetch_weather, truncate_coord, FetchOutcome, ProviderId, WeatherFetchError, USER_AGENT,

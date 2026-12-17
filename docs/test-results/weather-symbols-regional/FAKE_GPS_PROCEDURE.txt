@@ -1,0 +1,28 @@
+Navi fake GPS (debug builds) — operator procedure
+=================================================
+
+Root cause of pan-back to Hamar
+-------------------------------
+`navi_camera_lat/lon/zoom` only frames the camera and sets disableGpsFollow.
+It does NOT ignore live LocationManager fixes. The tablet's last-known /
+live GNSS (Hamar) keeps feeding applyFix; tapping Sentrer or any path that
+re-enables followGps recenters on Hamar. This is operator procedure, not a
+product bug — MainActivity already documents the hold API.
+
+Correct launch (debuggable APK)
+-------------------------------
+adb shell am force-stop no.navi.app
+adb shell am start -n no.navi.app/.MainActivity \
+  --ez navi_hide_chrome true \
+  --ed navi_gps_lat 61.3886586 \
+  --ed navi_gps_lon 8.8106158 \
+  --ed navi_camera_lat 61.3886586 \
+  --ed navi_camera_lon 8.8106158 \
+  --ed navi_camera_zoom 10
+
+Notes
+-----
+- navi_gps_* calls NaviMapTestHooks.holdDebugGps (ignoreLiveGpsFixes=true).
+- Clear with --ez navi_clear_gps true or process death (cleared in onDestroy).
+- UI: long-press map → "Set as fake GPS", or Tools → Debug GPS.
+- Re-assert camera after drape READY if needed (same am start extras).

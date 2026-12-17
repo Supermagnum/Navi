@@ -100,7 +100,15 @@ internal open class ForeignBytes : Structure() {
     class ByValue : ForeignBytes(), Structure.ByValue
 }
 
-// Converter for `&[u8]` / `[ByRef] bytes` arguments.
+// Converter for `&[u8]` / `[ByRef] bytes` AND `&mut [u8]` / `[ByMutRef] bytes`
+// arguments.
+//
+// Both take the identical zero-copy path: a direct `ByteBuffer`'s native
+// address is handed to Rust as a borrow for the duration of the (synchronous)
+// call. For `&mut [u8]` arguments Rust may WRITE through this pointer, and the
+// writes land directly in the caller's `ByteBuffer` — there is no read-only
+// direct-buffer distinction at the JNA layer, so callers that pass a buffer
+// they expect to stay unmodified must not use a `&mut [u8]` function.
 //
 // Only `lower` is valid — zero-copy byte buffers only flow foreign -> Rust,
 // and only in argument position. `lift`, `read`, `write`, and
@@ -110,6 +118,7 @@ internal open class ForeignBytes : Structure() {
 //
 // The provided `ByteBuffer` MUST be direct — only direct buffers have a
 // stable native address that JNA can expose via `getDirectBufferPointer`.
+// Rust borrows [position, limit); position and limit are not changed.
 // The returned `ForeignBytes.ByValue` is only valid for the duration of
 // the FFI call; the Rust side treats it as a borrow.
 internal object FfiConverterByRefBytes : FfiConverter<java.nio.ByteBuffer, ForeignBytes.ByValue> {
@@ -120,7 +129,8 @@ internal object FfiConverterByRefBytes : FfiConverter<java.nio.ByteBuffer, Forei
         fb.len = remaining
         // Zero-length direct buffers: skip getDirectBufferPointer (platform-variable behavior)
         // and pass null. The Rust side treats (null, 0) as &[].
-        fb.data = if (remaining == 0) null else com.sun.jna.Native.getDirectBufferPointer(value)
+        // getDirectBufferPointer ignores position(), so offset the pointer by it.
+        fb.data = if (remaining == 0) null else com.sun.jna.Native.getDirectBufferPointer(value)?.share(value.position().toLong())
         return fb
     }
 
@@ -262,23 +272,71 @@ interface UniffiRustCallStatusErrorHandler<E> {
     fun lift(error_buf: RustBuffer.ByValue): E;
 }
 
+/**
+ * Reusable native memory for the `RustCallStatus` out-parameter of Kotlin -> Rust calls.
+ *
+ * Every FFI function that can fail takes a pointer to a `RustCallStatus`, which Rust writes to
+ * only when the call fails. Passing a `UniffiRustCallStatus` JNA `Structure` for it means
+ * allocating the Structure (and its nested `RustBuffer` and native `Memory`) on every call, and
+ * JNA copying it to and from native memory by reflection before and after the call. That costs
+ * far more than the call itself. Instead, FFI functions take the status as a plain `Pointer` to
+ * this buffer, and a `Structure` is only built when Rust reports an error.
+ *
+ * Rust expects the caller to have set the status to success before the call, and leaves it alone
+ * when the call succeeds. One buffer per thread is enough, even when a call re-enters Rust from a
+ * callback interface on the same thread, as long as whoever reads a failure also resets the
+ * buffer (`takeFailure`). The buffer is then all zeros at every moment except between Rust
+ * writing a failure and the caller reading it, so an inner call's failure can't become the
+ * result of the call it's nested in, and a successful call reads the zeros Rust left untouched.
+ *
+ * Thread safety: each thread has its own buffer (a `ThreadLocal`), and Rust only writes to the
+ * status during the call, on the calling thread, so a buffer is never shared between threads.
+ *
+ * @suppress
+ */
+internal object UniffiRustCallStatusBuffer {
+    private val size: Int = UniffiRustCallStatus().size()
+
+    // Not `ThreadLocal.withInitial`, which needs Android API level 26.
+    private val buffer = object : ThreadLocal<com.sun.jna.Memory>() {
+        override fun initialValue() = com.sun.jna.Memory(size.toLong()).also { it.clear() }
+    }
+
+    // get() is nullable on some platforms (Android) and not on others (JDK).
+    // `!!` ensures it works in both environments.
+    // `get()` never returns a null value since we implement `initialValue()`.
+    fun get(): Pointer = buffer.get()!!
+
+    /** Copy a failed call's status out for the error handlers and reset the buffer to success. */
+    fun takeFailure(buffer: Pointer): UniffiRustCallStatus {
+        val status = UniffiRustCallStatus()
+        status.pointer.write(0, buffer.getByteArray(0, size), 0, size)
+        status.read()
+        buffer.setByte(0, UNIFFI_CALL_SUCCESS)
+        return status
+    }
+}
+
 // Helpers for calling Rust
 // In practice we usually need to be synchronized to call this safely, so it doesn't
 // synchronize itself
 
 // Call a rust function that returns a Result<>.  Pass in the Error class companion that corresponds to the Err
-private inline fun <U, E: kotlin.Exception> uniffiRustCallWithError(errorHandler: UniffiRustCallStatusErrorHandler<E>, callback: (UniffiRustCallStatus) -> U): U {
-    var status = UniffiRustCallStatus()
+//
+// `callback` receives a pointer to the `RustCallStatus` to pass to the FFI function.
+private inline fun <U, E: kotlin.Exception> uniffiRustCallWithError(errorHandler: UniffiRustCallStatusErrorHandler<E>, callback: (Pointer) -> U): U {
+    val status = UniffiRustCallStatusBuffer.get()
     val return_value = callback(status)
-    uniffiCheckCallStatus(errorHandler, status)
+    // `code` is the first field, a single byte.
+    if (status.getByte(0) != UNIFFI_CALL_SUCCESS) {
+        uniffiHandleCallError(errorHandler, UniffiRustCallStatusBuffer.takeFailure(status))
+    }
     return return_value
 }
 
-// Check UniffiRustCallStatus and throw an error if the call wasn't successful
-private fun<E: kotlin.Exception> uniffiCheckCallStatus(errorHandler: UniffiRustCallStatusErrorHandler<E>, status: UniffiRustCallStatus) {
-    if (status.isSuccess()) {
-        return
-    } else if (status.isError()) {
+// Throw the exception for a failed call's UniffiRustCallStatus
+private fun<E: kotlin.Exception> uniffiHandleCallError(errorHandler: UniffiRustCallStatusErrorHandler<E>, status: UniffiRustCallStatus): Nothing {
+    if (status.isError()) {
         throw errorHandler.lift(status.error_buf)
     } else if (status.isPanic()) {
         // when the rust code sees a panic, it tries to construct a rustbuffer
@@ -290,7 +348,7 @@ private fun<E: kotlin.Exception> uniffiCheckCallStatus(errorHandler: UniffiRustC
             throw InternalException("Rust panic")
         }
     } else {
-        throw InternalException("Unknown rust call status: $status.code")
+        throw InternalException("Unknown rust call status: ${status.code}")
     }
 }
 
@@ -307,7 +365,7 @@ object UniffiNullRustCallStatusErrorHandler: UniffiRustCallStatusErrorHandler<In
 }
 
 // Call a rust function that returns a plain value
-private inline fun <U> uniffiRustCall(callback: (UniffiRustCallStatus) -> U): U {
+private inline fun <U> uniffiRustCall(callback: (Pointer) -> U): U {
     return uniffiRustCallWithError(UniffiNullRustCallStatusErrorHandler, callback)
 }
 
@@ -318,7 +376,7 @@ internal inline fun<T> uniffiTraitInterfaceCall(
 ) {
     try {
         writeReturn(makeCall())
-    } catch(e: kotlin.Exception) {
+    } catch(e: kotlin.Throwable) {
         val err = try { e.stackTraceToString() } catch(_: Throwable) { "" }
         callStatus.code = UNIFFI_CALL_UNEXPECTED_ERROR
         callStatus.error_buf = FfiConverterString.lower(err)
@@ -333,7 +391,7 @@ internal inline fun<T, reified E: Throwable> uniffiTraitInterfaceCallWithError(
 ) {
     try {
         writeReturn(makeCall())
-    } catch(e: kotlin.Exception) {
+    } catch(e: kotlin.Throwable) {
         if (e is E) {
             callStatus.code = UNIFFI_CALL_ERROR
             callStatus.error_buf = lowerError(e)
@@ -1177,11 +1235,17 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_navi_checksum_func_weather_icon_relative_path(
     ): Int
+    external fun uniffi_navi_checksum_func_weather_map_icon_offset_x_px(
+    ): Int
+    external fun uniffi_navi_checksum_func_weather_map_icon_offset_y_px(
+    ): Int
     external fun uniffi_navi_checksum_func_weather_map_max_symbols(
     ): Int
     external fun uniffi_navi_checksum_func_weather_map_min_pixel_spacing(
     ): Int
     external fun uniffi_navi_checksum_func_weather_map_place_kind(
+    ): Int
+    external fun uniffi_navi_checksum_func_weather_map_place_kinds(
     ): Int
     external fun uniffi_navi_checksum_func_weather_map_symbols_default_enabled(
     ): Int
@@ -1493,6 +1557,7 @@ internal object UniffiLib {
 
     init {
         Native.register(UniffiLib::class.java, findLibraryName(componentName = "navi"))
+        uniffiEnsureInitialized()
         uniffiCallbackInterfaceBenshiBytePipe.register(this)
         uniffiCallbackInterfaceFfiSearchListener.register(this)
         uniffiCallbackInterfaceSensorPlatform.register(this)
@@ -1500,741 +1565,747 @@ internal object UniffiLib {
     }
 
     internal fun ensureInitialized() = Unit
-    external fun uniffi_navi_fn_clone_ffitrackstore(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_clone_ffitrackstore(`handle`: Long,uniffi_out_err: Pointer, 
     ): Long
-    external fun uniffi_navi_fn_free_ffitrackstore(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_free_ffitrackstore(`handle`: Long,uniffi_out_err: Pointer, 
     ): Unit
-    external fun uniffi_navi_fn_constructor_ffitrackstore_new(`timeoutS`: Long,`rangeKm`: Double,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_constructor_ffitrackstore_new(`timeoutS`: Long,`rangeKm`: Double,uniffi_out_err: Pointer, 
     ): Long
-    external fun uniffi_navi_fn_method_ffitrackstore_all(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_method_ffitrackstore_all(`ptr`: Long,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_method_ffitrackstore_expire(`ptr`: Long,`nowUnix`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_method_ffitrackstore_expire(`ptr`: Long,`nowUnix`: Long,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_method_ffitrackstore_len(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_method_ffitrackstore_len(`ptr`: Long,uniffi_out_err: Pointer, 
     ): Int
-    external fun uniffi_navi_fn_method_ffitrackstore_range_km(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_method_ffitrackstore_range_km(`ptr`: Long,uniffi_out_err: Pointer, 
     ): Double
-    external fun uniffi_navi_fn_method_ffitrackstore_timeout_s(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_method_ffitrackstore_timeout_s(`ptr`: Long,uniffi_out_err: Pointer, 
     ): Long
-    external fun uniffi_navi_fn_method_ffitrackstore_upsert(`ptr`: Long,`id`: RustBuffer.ByValue,`lat`: Double,`lon`: Double,`symbolTable`: RustBuffer.ByValue,`symbolCode`: RustBuffer.ByValue,`symbolKey`: RustBuffer.ByValue,`lastHeardUnix`: Long,`comment`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_method_ffitrackstore_upsert(`ptr`: Long,`id`: RustBuffer.ByValue,`lat`: Double,`lon`: Double,`symbolTable`: RustBuffer.ByValue,`symbolCode`: RustBuffer.ByValue,`symbolKey`: RustBuffer.ByValue,`lastHeardUnix`: Long,`comment`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_method_ffitrackstore_visible(`ptr`: Long,`centerLat`: Double,`centerLon`: Double,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_method_ffitrackstore_visible(`ptr`: Long,`centerLat`: Double,`centerLon`: Double,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_clone_benshibytepipe(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_clone_benshibytepipe(`handle`: Long,uniffi_out_err: Pointer, 
     ): Long
-    external fun uniffi_navi_fn_free_benshibytepipe(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_free_benshibytepipe(`handle`: Long,uniffi_out_err: Pointer, 
     ): Unit
     external fun uniffi_navi_fn_init_callback_vtable_benshibytepipe(`vtable`: UniffiVTableCallbackInterfaceBenshiBytePipe,
     ): Unit
-    external fun uniffi_navi_fn_method_benshibytepipe_write_bytes(`ptr`: Long,`bytes`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_method_benshibytepipe_write_bytes(`ptr`: Long,`bytes`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Unit
-    external fun uniffi_navi_fn_method_benshibytepipe_read_bytes(`ptr`: Long,`timeoutMs`: Int,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_method_benshibytepipe_read_bytes(`ptr`: Long,`timeoutMs`: Int,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_method_benshibytepipe_shutdown(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_method_benshibytepipe_shutdown(`ptr`: Long,uniffi_out_err: Pointer, 
     ): Unit
-    external fun uniffi_navi_fn_clone_sensorplatform(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_clone_sensorplatform(`handle`: Long,uniffi_out_err: Pointer, 
     ): Long
-    external fun uniffi_navi_fn_free_sensorplatform(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_free_sensorplatform(`handle`: Long,uniffi_out_err: Pointer, 
     ): Unit
     external fun uniffi_navi_fn_init_callback_vtable_sensorplatform(`vtable`: UniffiVTableCallbackInterfaceSensorPlatform,
     ): Unit
-    external fun uniffi_navi_fn_method_sensorplatform_is_sensor_available(`ptr`: Long,`kindCode`: Int,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_method_sensorplatform_is_sensor_available(`ptr`: Long,`kindCode`: Int,uniffi_out_err: Pointer, 
     ): Byte
-    external fun uniffi_navi_fn_method_sensorplatform_register_sensor(`ptr`: Long,`kindCode`: Int,`samplingPeriodUs`: Int,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_method_sensorplatform_register_sensor(`ptr`: Long,`kindCode`: Int,`samplingPeriodUs`: Int,uniffi_out_err: Pointer, 
     ): Byte
-    external fun uniffi_navi_fn_method_sensorplatform_unregister_sensor(`ptr`: Long,`kindCode`: Int,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_method_sensorplatform_unregister_sensor(`ptr`: Long,`kindCode`: Int,uniffi_out_err: Pointer, 
     ): Unit
-    external fun uniffi_navi_fn_method_sensorplatform_latest_sensor_sample(`ptr`: Long,`kindCode`: Int,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_method_sensorplatform_latest_sensor_sample(`ptr`: Long,`kindCode`: Int,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_clone_ffisearchlistener(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_clone_ffisearchlistener(`handle`: Long,uniffi_out_err: Pointer, 
     ): Long
-    external fun uniffi_navi_fn_free_ffisearchlistener(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_free_ffisearchlistener(`handle`: Long,uniffi_out_err: Pointer, 
     ): Unit
     external fun uniffi_navi_fn_init_callback_vtable_ffisearchlistener(`vtable`: UniffiVTableCallbackInterfaceFfiSearchListener,
     ): Unit
-    external fun uniffi_navi_fn_method_ffisearchlistener_on_batch(`ptr`: Long,`batch`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_method_ffisearchlistener_on_batch(`ptr`: Long,`batch`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Unit
-    external fun uniffi_navi_fn_func_apply_osm_update(`dataDir`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_apply_osm_update(`dataDir`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_approach_appear_m(uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_approach_appear_m(uniffi_out_err: Pointer, 
     ): Double
-    external fun uniffi_navi_fn_func_approach_hide_m(uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_approach_hide_m(uniffi_out_err: Pointer, 
     ): Double
-    external fun uniffi_navi_fn_func_approach_phase_for_distance(`active`: Byte,`distanceM`: Double,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_approach_phase_for_distance(`active`: Byte,`distanceM`: Double,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_approach_urgency_m(uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_approach_urgency_m(uniffi_out_err: Pointer, 
     ): Double
-    external fun uniffi_navi_fn_func_bind_geofabrik_region(`dataDir`: RustBuffer.ByValue,`geofabrikRegion`: RustBuffer.ByValue,`pbfFilename`: RustBuffer.ByValue,`localSequence`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_bind_geofabrik_region(`dataDir`: RustBuffer.ByValue,`geofabrikRegion`: RustBuffer.ByValue,`pbfFilename`: RustBuffer.ByValue,`localSequence`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_cancel_in_flight_plan(uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_cancel_in_flight_plan(uniffi_out_err: Pointer, 
     ): Unit
-    external fun uniffi_navi_fn_func_check_osm_updates(`dataDir`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_check_osm_updates(`dataDir`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_clear_localized_route_streets_cache(uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_clear_localized_route_streets_cache(uniffi_out_err: Pointer, 
     ): Unit
-    external fun uniffi_navi_fn_func_clear_place_index_region_rows(`indexDbPath`: RustBuffer.ByValue,`regionId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_clear_place_index_region_rows(`indexDbPath`: RustBuffer.ByValue,`regionId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_convert_progress_clear(uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_convert_progress_clear(uniffi_out_err: Pointer, 
     ): Unit
-    external fun uniffi_navi_fn_func_convert_progress_snapshot(uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_convert_progress_snapshot(uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_corridor_skeleton_is_ready(`packDir`: RustBuffer.ByValue,`stem`: RustBuffer.ByValue,`profile`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_corridor_skeleton_is_ready(`packDir`: RustBuffer.ByValue,`stem`: RustBuffer.ByValue,`profile`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Byte
-    external fun uniffi_navi_fn_func_corridor_skeleton_progress_snapshot(uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_corridor_skeleton_progress_snapshot(uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_country_iso_at(`lat`: Double,`lon`: Double,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_country_iso_at(`lat`: Double,`lon`: Double,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_country_polys_ready(uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_country_polys_ready(uniffi_out_err: Pointer, 
     ): Byte
-    external fun uniffi_navi_fn_func_current_speed_kmh(uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_current_speed_kmh(uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_current_speed_limit_kmh(`pbfPath`: RustBuffer.ByValue,`cacheDir`: RustBuffer.ByValue,`elevDir`: RustBuffer.ByValue,`profile`: RustBuffer.ByValue,`maxM`: Double,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_current_speed_limit_kmh(`pbfPath`: RustBuffer.ByValue,`cacheDir`: RustBuffer.ByValue,`elevDir`: RustBuffer.ByValue,`profile`: RustBuffer.ByValue,`maxM`: Double,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_datex_plugin_default_enabled(uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_datex_plugin_default_enabled(uniffi_out_err: Pointer, 
     ): Byte
-    external fun uniffi_navi_fn_func_datex_refresh_json(`enabled`: Byte,`host`: RustBuffer.ByValue,`port`: Int,`routeLatLonJson`: RustBuffer.ByValue,`wifiOnly`: Byte,`onWifi`: Byte,`useDiscoveryChain`: Byte,`cacheDir`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_datex_refresh_json(`enabled`: Byte,`host`: RustBuffer.ByValue,`port`: Int,`routeLatLonJson`: RustBuffer.ByValue,`wifiOnly`: Byte,`onWifi`: Byte,`useDiscoveryChain`: Byte,`cacheDir`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_datex_server_poll_secs(uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_datex_server_poll_secs(uniffi_out_err: Pointer, 
     ): Long
-    external fun uniffi_navi_fn_func_datex_settings_default_host(uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_datex_settings_default_host(uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_datex_settings_default_port(uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_datex_settings_default_port(uniffi_out_err: Pointer, 
     ): Int
-    external fun uniffi_navi_fn_func_datex_wifi_only_default(uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_datex_wifi_only_default(uniffi_out_err: Pointer, 
     ): Byte
-    external fun uniffi_navi_fn_func_decide_region_acquisition(`regionId`: RustBuffer.ByValue,`packServerBaseUrl`: RustBuffer.ByValue,`dataDir`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_decide_region_acquisition(`regionId`: RustBuffer.ByValue,`packServerBaseUrl`: RustBuffer.ByValue,`dataDir`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_default_pack_server_base_url(uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_default_pack_server_base_url(uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_delete_saved_place(`dataDir`: RustBuffer.ByValue,`id`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_delete_saved_place(`dataDir`: RustBuffer.ByValue,`id`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Byte
-    external fun uniffi_navi_fn_func_delete_saved_route(`dataDir`: RustBuffer.ByValue,`id`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_delete_saved_route(`dataDir`: RustBuffer.ByValue,`id`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Byte
-    external fun uniffi_navi_fn_func_detected_parallelism(uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_detected_parallelism(uniffi_out_err: Pointer, 
     ): Int
-    external fun uniffi_navi_fn_func_discover_pack_catalog(`packServerBaseUrl`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_discover_pack_catalog(`packServerBaseUrl`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_display_range_max_km(uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_display_range_max_km(uniffi_out_err: Pointer, 
     ): Double
-    external fun uniffi_navi_fn_func_display_range_min_km(uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_display_range_min_km(uniffi_out_err: Pointer, 
     ): Double
-    external fun uniffi_navi_fn_func_download_progress_clear(uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_download_progress_clear(uniffi_out_err: Pointer, 
     ): Unit
-    external fun uniffi_navi_fn_func_download_progress_snapshot(uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_download_progress_snapshot(uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_eco_mode_default(`profile`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_eco_mode_default(`profile`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Byte
-    external fun uniffi_navi_fn_func_eco_mode_toggleable(`profile`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_eco_mode_toggleable(`profile`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Byte
-    external fun uniffi_navi_fn_func_elevation_at(`elevDir`: RustBuffer.ByValue,`lat`: Double,`lon`: Double,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_elevation_at(`elevDir`: RustBuffer.ByValue,`lat`: Double,`lon`: Double,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_ensure_corridor_skeleton(`packDir`: RustBuffer.ByValue,`stem`: RustBuffer.ByValue,`profile`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_ensure_corridor_skeleton(`packDir`: RustBuffer.ByValue,`stem`: RustBuffer.ByValue,`profile`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_ensure_ferry_sidecar(`packDir`: RustBuffer.ByValue,`stem`: RustBuffer.ByValue,`profile`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_ensure_ferry_sidecar(`packDir`: RustBuffer.ByValue,`stem`: RustBuffer.ByValue,`profile`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_ensure_indexed_maps(`pbfPath`: RustBuffer.ByValue,`dataDir`: RustBuffer.ByValue,`elevDir`: RustBuffer.ByValue,`regionId`: RustBuffer.ByValue,`progressOnConvertChannel`: Byte,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_ensure_indexed_maps(`pbfPath`: RustBuffer.ByValue,`dataDir`: RustBuffer.ByValue,`elevDir`: RustBuffer.ByValue,`regionId`: RustBuffer.ByValue,`progressOnConvertChannel`: Byte,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_ensure_live_hazards_loaded(`pbfPath`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_ensure_live_hazards_loaded(`pbfPath`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_ensure_pack_region_place_index(`dataDir`: RustBuffer.ByValue,`regionId`: RustBuffer.ByValue,`forceRebuild`: Byte,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_ensure_pack_region_place_index(`dataDir`: RustBuffer.ByValue,`regionId`: RustBuffer.ByValue,`forceRebuild`: Byte,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_ensure_place_index(`pbfPath`: RustBuffer.ByValue,`indexDbPath`: RustBuffer.ByValue,`regionId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_ensure_place_index(`pbfPath`: RustBuffer.ByValue,`indexDbPath`: RustBuffer.ByValue,`regionId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_ensure_place_index_for_pack_region(`packDir`: RustBuffer.ByValue,`indexDbPath`: RustBuffer.ByValue,`regionId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_ensure_place_index_for_pack_region(`packDir`: RustBuffer.ByValue,`indexDbPath`: RustBuffer.ByValue,`regionId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_ensure_poi_lookahead_covering(`dataDir`: RustBuffer.ByValue,`packDirsJson`: RustBuffer.ByValue,`lat`: Double,`lon`: Double,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_ensure_poi_lookahead_covering(`dataDir`: RustBuffer.ByValue,`packDirsJson`: RustBuffer.ByValue,`lat`: Double,`lon`: Double,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_ensure_poi_lookahead_loaded(`dataDir`: RustBuffer.ByValue,`pbfPath`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_ensure_poi_lookahead_loaded(`dataDir`: RustBuffer.ByValue,`pbfPath`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_export_saved_route_gpx(`dataDir`: RustBuffer.ByValue,`routeId`: RustBuffer.ByValue,`routePolyline`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_export_saved_route_gpx(`dataDir`: RustBuffer.ByValue,`routeId`: RustBuffer.ByValue,`routePolyline`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_ferry_sidecar_is_ready(`packDir`: RustBuffer.ByValue,`stem`: RustBuffer.ByValue,`profile`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_ferry_sidecar_is_ready(`packDir`: RustBuffer.ByValue,`stem`: RustBuffer.ByValue,`profile`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Byte
-    external fun uniffi_navi_fn_func_ferry_sidecar_progress_snapshot(uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_ferry_sidecar_progress_snapshot(uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_ffi_linkage_smoke_test(uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_ffi_linkage_smoke_test(uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_foreground_plan_active(uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_foreground_plan_active(uniffi_out_err: Pointer, 
     ): Byte
-    external fun uniffi_navi_fn_func_foreground_plan_enter(uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_foreground_plan_enter(uniffi_out_err: Pointer, 
     ): Unit
-    external fun uniffi_navi_fn_func_foreground_plan_leave(uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_foreground_plan_leave(uniffi_out_err: Pointer, 
     ): Unit
-    external fun uniffi_navi_fn_func_format_approach_distance(`distanceM`: Double,`preferMetric`: Byte,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_format_approach_distance(`distanceM`: Double,`preferMetric`: Byte,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_format_avoid_motorways_report(`avoidMotorways`: Byte,`priorityPathSharePct`: Double,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_format_avoid_motorways_report(`avoidMotorways`: Byte,`priorityPathSharePct`: Double,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_format_current_road_label(`name`: RustBuffer.ByValue,`roadRef`: RustBuffer.ByValue,`highway`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_format_current_road_label(`name`: RustBuffer.ByValue,`roadRef`: RustBuffer.ByValue,`highway`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_format_route_avoidance_report(`avoidMotorways`: Byte,`tollPolicy`: RustBuffer.ByValue,`avoidFerries`: Byte,`avoidTunnels`: Byte,`priorityPathSharePct`: Double,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_format_route_avoidance_report(`avoidMotorways`: Byte,`tollPolicy`: RustBuffer.ByValue,`avoidFerries`: Byte,`avoidTunnels`: Byte,`priorityPathSharePct`: Double,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_geofabrik_latest_pbf_url(`geofabrikRegion`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_geofabrik_latest_pbf_url(`geofabrikRegion`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_geofabrik_path_for_pbf_name(`pbfName`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_geofabrik_path_for_pbf_name(`pbfName`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_geofabrik_updates_base_url(`geofabrikRegion`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_geofabrik_updates_base_url(`geofabrikRegion`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_haversine_km(`lat1`: Double,`lon1`: Double,`lat2`: Double,`lon2`: Double,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_haversine_km(`lat1`: Double,`lon1`: Double,`lat2`: Double,`lon2`: Double,uniffi_out_err: Pointer, 
     ): Double
-    external fun uniffi_navi_fn_func_highway_class_display_label(`highway`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_highway_class_display_label(`highway`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_indexed_maps_status(`pbfPath`: RustBuffer.ByValue,`dataDir`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_indexed_maps_status(`pbfPath`: RustBuffer.ByValue,`dataDir`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_init_native_logging(uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_init_native_logging(uniffi_out_err: Pointer, 
     ): Unit
-    external fun uniffi_navi_fn_func_last_gps_fix(uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_last_gps_fix(uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_list_saved_places(`dataDir`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_list_saved_places(`dataDir`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_list_saved_routes(`dataDir`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_list_saved_routes(`dataDir`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_live_hazard_cone_children_warning_json(`lat`: Double,`lon`: Double,`headingDeg`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_live_hazard_cone_children_warning_json(`lat`: Double,`lon`: Double,`headingDeg`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_live_hazard_cone_m(uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_live_hazard_cone_m(uniffi_out_err: Pointer, 
     ): Double
-    external fun uniffi_navi_fn_func_live_hazard_cone_road_sign_warning_json(`lat`: Double,`lon`: Double,`headingDeg`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_live_hazard_cone_road_sign_warning_json(`lat`: Double,`lon`: Double,`headingDeg`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_live_hazard_cone_speed_camera_warning_json(`lat`: Double,`lon`: Double,`headingDeg`: RustBuffer.ByValue,`optedIn`: Byte,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_live_hazard_cone_speed_camera_warning_json(`lat`: Double,`lon`: Double,`headingDeg`: RustBuffer.ByValue,`optedIn`: Byte,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_live_hazards_children_json(uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_live_hazards_children_json(uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_live_hazards_ingest_from_json(`pbfKey`: RustBuffer.ByValue,`signsJson`: RustBuffer.ByValue,`camerasJson`: RustBuffer.ByValue,`childrenJson`: RustBuffer.ByValue,`bumpsJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_live_hazards_ingest_from_json(`pbfKey`: RustBuffer.ByValue,`signsJson`: RustBuffer.ByValue,`camerasJson`: RustBuffer.ByValue,`childrenJson`: RustBuffer.ByValue,`bumpsJson`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_live_hazards_road_signs_json(uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_live_hazards_road_signs_json(uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_live_hazards_speed_cameras_json(uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_live_hazards_speed_cameras_json(uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_live_speed_limit_cone_json(`pbfPath`: RustBuffer.ByValue,`cacheDir`: RustBuffer.ByValue,`elevDir`: RustBuffer.ByValue,`lat`: Double,`lon`: Double,`headingDeg`: RustBuffer.ByValue,`profile`: RustBuffer.ByValue,`currentLimitKmh`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_live_speed_limit_cone_json(`pbfPath`: RustBuffer.ByValue,`cacheDir`: RustBuffer.ByValue,`elevDir`: RustBuffer.ByValue,`lat`: Double,`lon`: Double,`headingDeg`: RustBuffer.ByValue,`profile`: RustBuffer.ByValue,`currentLimitKmh`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_load_avoid_ferries(`dataDir`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_load_avoid_ferries(`dataDir`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Byte
-    external fun uniffi_navi_fn_func_load_bike_capability(`dataDir`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_load_bike_capability(`dataDir`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_load_car_rest_settings(`dataDir`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_load_car_rest_settings(`dataDir`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_load_ebike_config(`dataDir`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_load_ebike_config(`dataDir`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_load_ev_car_config(`dataDir`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_load_ev_car_config(`dataDir`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_load_fuel_config(`dataDir`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_load_fuel_config(`dataDir`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_load_network_hut_member(`dataDir`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_load_network_hut_member(`dataDir`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Byte
-    external fun uniffi_navi_fn_func_load_prefer_official_networks(`dataDir`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_load_prefer_official_networks(`dataDir`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Byte
-    external fun uniffi_navi_fn_func_load_prefer_pilgrim_routes(`dataDir`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_load_prefer_pilgrim_routes(`dataDir`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Byte
-    external fun uniffi_navi_fn_func_load_profile_poi_radii(`dataDir`: RustBuffer.ByValue,`profile`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_load_profile_poi_radii(`dataDir`: RustBuffer.ByValue,`profile`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_load_road_signs_json(`pbfPath`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_load_road_signs_json(`pbfPath`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_load_school_pois_json(`pbfPath`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_load_school_pois_json(`pbfPath`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_load_speed_bumps_json(`pbfPath`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_load_speed_bumps_json(`pbfPath`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_load_speed_cameras_json(`pbfPath`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_load_speed_cameras_json(`pbfPath`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_load_surface_routing_mode(`dataDir`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_load_surface_routing_mode(`dataDir`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_load_truck_rest_settings(`dataDir`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_load_truck_rest_settings(`dataDir`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_load_use_networked_cabins(`dataDir`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_load_use_networked_cabins(`dataDir`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Byte
-    external fun uniffi_navi_fn_func_load_use_unlocked_cabins(`dataDir`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_load_use_unlocked_cabins(`dataDir`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Byte
-    external fun uniffi_navi_fn_func_load_vehicle_limits(`dataDir`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_load_vehicle_limits(`dataDir`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_localize_route_streets_from_pmtiles(`pmtilesPath`: RustBuffer.ByValue,`locale`: RustBuffer.ByValue,`maneuversJson`: RustBuffer.ByValue,`simSamplesJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_localize_route_streets_from_pmtiles(`pmtilesPath`: RustBuffer.ByValue,`locale`: RustBuffer.ByValue,`maneuversJson`: RustBuffer.ByValue,`simSamplesJson`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_long_trip_ordered_regions_json(`waypointsLatLonJson`: RustBuffer.ByValue,`installedRegionIdsJson`: RustBuffer.ByValue,`countryIso`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_long_trip_ordered_regions_json(`waypointsLatLonJson`: RustBuffer.ByValue,`installedRegionIdsJson`: RustBuffer.ByValue,`countryIso`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_long_trip_ors_default_base_url(uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_long_trip_ors_default_base_url(uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_long_trip_ors_disclosure(uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_long_trip_ors_disclosure(uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_long_trip_ors_request_body_json(`waypointsLatLonJson`: RustBuffer.ByValue,`allowedCountriesJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_long_trip_ors_request_body_json(`waypointsLatLonJson`: RustBuffer.ByValue,`allowedCountriesJson`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_named_buildings_in_bbox(`indexDbPath`: RustBuffer.ByValue,`minLat`: Double,`minLon`: Double,`maxLat`: Double,`maxLon`: Double,`limit`: Int,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_named_buildings_in_bbox(`indexDbPath`: RustBuffer.ByValue,`minLat`: Double,`minLon`: Double,`maxLat`: Double,`maxLon`: Double,`limit`: Int,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_nearby_places(`indexDbPath`: RustBuffer.ByValue,`lat`: Double,`lon`: Double,`radiusM`: Double,`limit`: Int,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_nearby_places(`indexDbPath`: RustBuffer.ByValue,`lat`: Double,`lon`: Double,`radiusM`: Double,`limit`: Int,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_nearest_road_sign_warning_json(`signsJson`: RustBuffer.ByValue,`lat`: Double,`lon`: Double,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_nearest_road_sign_warning_json(`signsJson`: RustBuffer.ByValue,`lat`: Double,`lon`: Double,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_nearest_school_proximity_warning_json(`schoolsJson`: RustBuffer.ByValue,`lat`: Double,`lon`: Double,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_nearest_school_proximity_warning_json(`schoolsJson`: RustBuffer.ByValue,`lat`: Double,`lon`: Double,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_nearest_speed_camera_warning_json(`camerasJson`: RustBuffer.ByValue,`lat`: Double,`lon`: Double,`optedIn`: Byte,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_nearest_speed_camera_warning_json(`camerasJson`: RustBuffer.ByValue,`lat`: Double,`lon`: Double,`optedIn`: Byte,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_offset_lat_lon_m(`lat`: Double,`lon`: Double,`eastM`: Double,`northM`: Double,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_offset_lat_lon_m(`lat`: Double,`lon`: Double,`eastM`: Double,`northM`: Double,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_osm_update_staleness_days(uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_osm_update_staleness_days(uniffi_out_err: Pointer, 
     ): Long
-    external fun uniffi_navi_fn_func_osm_weekly_reminder_due(`dataDir`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_osm_weekly_reminder_due(`dataDir`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Byte
-    external fun uniffi_navi_fn_func_overspeed_delta_kmh(`speedKmh`: RustBuffer.ByValue,`limitKmh`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_overspeed_delta_kmh(`speedKmh`: RustBuffer.ByValue,`limitKmh`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_pack_path_covered_by_ready_ids(`path`: RustBuffer.ByValue,`readyRegionIds`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_pack_path_covered_by_ready_ids(`path`: RustBuffer.ByValue,`readyRegionIds`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Byte
-    external fun uniffi_navi_fn_func_place_index_build_lock_acquire(uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_place_index_build_lock_acquire(uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_place_index_build_lock_release(uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_place_index_build_lock_release(uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_place_index_checkpoint_truncate(`indexDbPath`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_place_index_checkpoint_truncate(`indexDbPath`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_place_index_has_entries(`indexDbPath`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_place_index_has_entries(`indexDbPath`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Byte
-    external fun uniffi_navi_fn_func_place_index_mark_incomplete_after_wal_quarantine(`indexDbPath`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_place_index_mark_incomplete_after_wal_quarantine(`indexDbPath`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_place_index_query_readonly(`indexDbPath`: RustBuffer.ByValue,`sql`: RustBuffer.ByValue,`args`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_place_index_query_readonly(`indexDbPath`: RustBuffer.ByValue,`sql`: RustBuffer.ByValue,`args`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_place_index_recover_wal(`indexDbPath`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_place_index_recover_wal(`indexDbPath`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_place_index_source_sha256(`indexDbPath`: RustBuffer.ByValue,`regionId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_place_index_source_sha256(`indexDbPath`: RustBuffer.ByValue,`regionId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_place_index_take_wal_quarantine_rebuild_regions(uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_place_index_take_wal_quarantine_rebuild_regions(uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_place_index_vacuum_into(`indexDbPath`: RustBuffer.ByValue,`outPath`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_place_index_vacuum_into(`indexDbPath`: RustBuffer.ByValue,`outPath`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_plan_car_route(`pbfPath`: RustBuffer.ByValue,`elevDir`: RustBuffer.ByValue,`cacheDir`: RustBuffer.ByValue,`startLat`: Double,`startLon`: Double,`endLat`: Double,`endLon`: Double,`useEco`: Byte,`profile`: RustBuffer.ByValue,`avoidMotorways`: Byte,`tollPolicy`: RustBuffer.ByValue,`avoidFerries`: Byte,`avoidTunnels`: Byte,`vehicle`: RustBuffer.ByValue,`preferOfficialNetworks`: Byte,`dataDir`: RustBuffer.ByValue,`packDir`: RustBuffer.ByValue,`longTripEnabled`: Byte,`allowedCountries`: RustBuffer.ByValue,`viaPoints`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_plan_car_route(`pbfPath`: RustBuffer.ByValue,`elevDir`: RustBuffer.ByValue,`cacheDir`: RustBuffer.ByValue,`startLat`: Double,`startLon`: Double,`endLat`: Double,`endLon`: Double,`useEco`: Byte,`profile`: RustBuffer.ByValue,`avoidMotorways`: Byte,`tollPolicy`: RustBuffer.ByValue,`avoidFerries`: Byte,`avoidTunnels`: Byte,`vehicle`: RustBuffer.ByValue,`preferOfficialNetworks`: Byte,`dataDir`: RustBuffer.ByValue,`packDir`: RustBuffer.ByValue,`longTripEnabled`: Byte,`allowedCountries`: RustBuffer.ByValue,`viaPoints`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_plan_car_route_at(`pbfPath`: RustBuffer.ByValue,`elevDir`: RustBuffer.ByValue,`cacheDir`: RustBuffer.ByValue,`startLat`: Double,`startLon`: Double,`endLat`: Double,`endLon`: Double,`useEco`: Byte,`profile`: RustBuffer.ByValue,`avoidMotorways`: Byte,`tollPolicy`: RustBuffer.ByValue,`avoidFerries`: Byte,`avoidTunnels`: Byte,`vehicle`: RustBuffer.ByValue,`preferOfficialNetworks`: Byte,`departureLocalIso`: RustBuffer.ByValue,`dataDir`: RustBuffer.ByValue,`packDir`: RustBuffer.ByValue,`longTripEnabled`: Byte,`allowedCountries`: RustBuffer.ByValue,`viaPoints`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_plan_car_route_at(`pbfPath`: RustBuffer.ByValue,`elevDir`: RustBuffer.ByValue,`cacheDir`: RustBuffer.ByValue,`startLat`: Double,`startLon`: Double,`endLat`: Double,`endLon`: Double,`useEco`: Byte,`profile`: RustBuffer.ByValue,`avoidMotorways`: Byte,`tollPolicy`: RustBuffer.ByValue,`avoidFerries`: Byte,`avoidTunnels`: Byte,`vehicle`: RustBuffer.ByValue,`preferOfficialNetworks`: Byte,`departureLocalIso`: RustBuffer.ByValue,`dataDir`: RustBuffer.ByValue,`packDir`: RustBuffer.ByValue,`longTripEnabled`: Byte,`allowedCountries`: RustBuffer.ByValue,`viaPoints`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_plan_hiking_route(`pbfPath`: RustBuffer.ByValue,`elevDir`: RustBuffer.ByValue,`cacheDir`: RustBuffer.ByValue,`waypointsJson`: RustBuffer.ByValue,`preferOfficialNetworks`: Byte,`preferPilgrimRoutes`: Byte,`dataDir`: RustBuffer.ByValue,`avoidFerries`: Byte,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_plan_hiking_route(`pbfPath`: RustBuffer.ByValue,`elevDir`: RustBuffer.ByValue,`cacheDir`: RustBuffer.ByValue,`waypointsJson`: RustBuffer.ByValue,`preferOfficialNetworks`: Byte,`preferPilgrimRoutes`: Byte,`dataDir`: RustBuffer.ByValue,`avoidFerries`: Byte,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_plan_progress_clear(uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_plan_progress_clear(uniffi_out_err: Pointer, 
     ): Unit
-    external fun uniffi_navi_fn_func_plan_progress_snapshot(uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_plan_progress_snapshot(uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_pmtiles_cancel_job(`jobId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_pmtiles_cancel_job(`jobId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Unit
-    external fun uniffi_navi_fn_func_pmtiles_default_base_url(uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_pmtiles_default_base_url(uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_pmtiles_delete_job(`dataDir`: RustBuffer.ByValue,`jobId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_pmtiles_delete_job(`dataDir`: RustBuffer.ByValue,`jobId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Byte
-    external fun uniffi_navi_fn_func_pmtiles_fallback_planet_url(uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_pmtiles_fallback_planet_url(uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_pmtiles_get_job(`dataDir`: RustBuffer.ByValue,`jobId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_pmtiles_get_job(`dataDir`: RustBuffer.ByValue,`jobId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_pmtiles_get_tile(`path`: RustBuffer.ByValue,`z`: Byte,`x`: Int,`y`: Int,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_pmtiles_get_tile(`path`: RustBuffer.ByValue,`z`: Byte,`x`: Int,`y`: Int,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_pmtiles_list_covering(`dataDir`: RustBuffer.ByValue,`lat`: Double,`lon`: Double,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_pmtiles_list_covering(`dataDir`: RustBuffer.ByValue,`lat`: Double,`lon`: Double,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_pmtiles_list_jobs(`dataDir`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_pmtiles_list_jobs(`dataDir`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_pmtiles_pause_job(`jobId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_pmtiles_pause_job(`jobId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Unit
-    external fun uniffi_navi_fn_func_pmtiles_planet_url(uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_pmtiles_planet_url(uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_pmtiles_queue_dem_region(`dataDir`: RustBuffer.ByValue,`geofabrikPath`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_pmtiles_queue_dem_region(`dataDir`: RustBuffer.ByValue,`geofabrikPath`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_pmtiles_queue_region(`dataDir`: RustBuffer.ByValue,`geofabrikPath`: RustBuffer.ByValue,`baseUrl`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_pmtiles_queue_region(`dataDir`: RustBuffer.ByValue,`geofabrikPath`: RustBuffer.ByValue,`baseUrl`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_pmtiles_queue_world_overview(`dataDir`: RustBuffer.ByValue,`baseUrl`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_pmtiles_queue_world_overview(`dataDir`: RustBuffer.ByValue,`baseUrl`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_pmtiles_recheck_rejected(`dataDir`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_pmtiles_recheck_rejected(`dataDir`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Int
-    external fun uniffi_navi_fn_func_pmtiles_region_bbox(`geofabrikPath`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_pmtiles_region_bbox(`geofabrikPath`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_pmtiles_region_key(`geofabrikPath`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_pmtiles_region_key(`geofabrikPath`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_pmtiles_resume_job(`jobId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_pmtiles_resume_job(`jobId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Unit
-    external fun uniffi_navi_fn_func_pmtiles_run_job(`dataDir`: RustBuffer.ByValue,`jobId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_pmtiles_run_job(`dataDir`: RustBuffer.ByValue,`jobId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_poi_lookahead_cone_half_width_deg(uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_poi_lookahead_cone_half_width_deg(uniffi_out_err: Pointer, 
     ): Double
-    external fun uniffi_navi_fn_func_poi_lookahead_cone_m(uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_poi_lookahead_cone_m(uniffi_out_err: Pointer, 
     ): Double
-    external fun uniffi_navi_fn_func_poi_lookahead_default_enabled(uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_poi_lookahead_default_enabled(uniffi_out_err: Pointer, 
     ): Byte
-    external fun uniffi_navi_fn_func_poi_lookahead_ingest_from_json(`key`: RustBuffer.ByValue,`poisJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_poi_lookahead_ingest_from_json(`key`: RustBuffer.ByValue,`poisJson`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_poi_lookahead_query_json(`lat`: Double,`lon`: Double,`headingDeg`: RustBuffer.ByValue,`enabled`: Byte,`strictHoursUnknown`: Byte,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_poi_lookahead_query_json(`lat`: Double,`lon`: Double,`headingDeg`: RustBuffer.ByValue,`enabled`: Byte,`strictHoursUnknown`: Byte,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_poi_lookahead_strict_hours_unknown_default(uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_poi_lookahead_strict_hours_unknown_default(uniffi_out_err: Pointer, 
     ): Byte
-    external fun uniffi_navi_fn_func_provision_region_data(`dataDir`: RustBuffer.ByValue,`pbfUrl`: RustBuffer.ByValue,`pbfFilename`: RustBuffer.ByValue,`elevationTarUrl`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_provision_region_data(`dataDir`: RustBuffer.ByValue,`pbfUrl`: RustBuffer.ByValue,`pbfFilename`: RustBuffer.ByValue,`elevationTarUrl`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_rasterize_icon_check(`key`: RustBuffer.ByValue,`theme`: RustBuffer.ByValue,`width`: Int,`height`: Int,`bundledDir`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_rasterize_icon_check(`key`: RustBuffer.ByValue,`theme`: RustBuffer.ByValue,`width`: Int,`height`: Int,`bundledDir`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_rasterize_icon_png(`key`: RustBuffer.ByValue,`theme`: RustBuffer.ByValue,`width`: Int,`height`: Int,`bundledDir`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_rasterize_icon_png(`key`: RustBuffer.ByValue,`theme`: RustBuffer.ByValue,`width`: Int,`height`: Int,`bundledDir`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_rasterize_weather_icon_png(`slug`: RustBuffer.ByValue,`width`: Int,`height`: Int,`weatherIconsDir`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_rasterize_weather_icon_png(`slug`: RustBuffer.ByValue,`width`: Int,`height`: Int,`weatherIconsDir`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_regions_cover_point(`geofabrikPathsCsv`: RustBuffer.ByValue,`lat`: Double,`lon`: Double,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_regions_cover_point(`geofabrikPathsCsv`: RustBuffer.ByValue,`lat`: Double,`lon`: Double,uniffi_out_err: Pointer, 
     ): Byte
-    external fun uniffi_navi_fn_func_rename_saved_place(`dataDir`: RustBuffer.ByValue,`id`: RustBuffer.ByValue,`name`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_rename_saved_place(`dataDir`: RustBuffer.ByValue,`id`: RustBuffer.ByValue,`name`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Byte
-    external fun uniffi_navi_fn_func_request_idle_pause(uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_request_idle_pause(uniffi_out_err: Pointer, 
     ): Unit
-    external fun uniffi_navi_fn_func_resolve_speed_limit_kmh(`postedKmh`: RustBuffer.ByValue,`maxspeedConditional`: RustBuffer.ByValue,`highway`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_resolve_speed_limit_kmh(`postedKmh`: RustBuffer.ByValue,`maxspeedConditional`: RustBuffer.ByValue,`highway`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Double
-    external fun uniffi_navi_fn_func_road_label_near(`pbfPath`: RustBuffer.ByValue,`cacheDir`: RustBuffer.ByValue,`elevDir`: RustBuffer.ByValue,`lat`: Double,`lon`: Double,`profile`: RustBuffer.ByValue,`maxM`: Double,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_road_label_near(`pbfPath`: RustBuffer.ByValue,`cacheDir`: RustBuffer.ByValue,`elevDir`: RustBuffer.ByValue,`lat`: Double,`lon`: Double,`profile`: RustBuffer.ByValue,`maxM`: Double,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_road_near_info(`pbfPath`: RustBuffer.ByValue,`cacheDir`: RustBuffer.ByValue,`elevDir`: RustBuffer.ByValue,`lat`: Double,`lon`: Double,`profile`: RustBuffer.ByValue,`maxM`: Double,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_road_near_info(`pbfPath`: RustBuffer.ByValue,`cacheDir`: RustBuffer.ByValue,`elevDir`: RustBuffer.ByValue,`lat`: Double,`lon`: Double,`profile`: RustBuffer.ByValue,`maxM`: Double,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_road_sign_jurisdiction_allows(`lat`: Double,`lon`: Double,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_road_sign_jurisdiction_allows(`lat`: Double,`lon`: Double,uniffi_out_err: Pointer, 
     ): Byte
-    external fun uniffi_navi_fn_func_route_plan_timing_enabled(uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_route_plan_timing_enabled(uniffi_out_err: Pointer, 
     ): Byte
-    external fun uniffi_navi_fn_func_route_to_gpx(`name`: RustBuffer.ByValue,`timeIso`: RustBuffer.ByValue,`rteJson`: RustBuffer.ByValue,`routePolyline`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_route_to_gpx(`name`: RustBuffer.ByValue,`timeIso`: RustBuffer.ByValue,`rteJson`: RustBuffer.ByValue,`routePolyline`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_routing_worker_count(uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_routing_worker_count(uniffi_out_err: Pointer, 
     ): Int
-    external fun uniffi_navi_fn_func_run_car_corridor_pipeline(`pbfPath`: RustBuffer.ByValue,`elevDir`: RustBuffer.ByValue,`cacheDir`: RustBuffer.ByValue,`breakIntervalHours`: Double,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_run_car_corridor_pipeline(`pbfPath`: RustBuffer.ByValue,`elevDir`: RustBuffer.ByValue,`cacheDir`: RustBuffer.ByValue,`breakIntervalHours`: Double,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_run_car_corridor_smoke_test(`pbfPath`: RustBuffer.ByValue,`elevDir`: RustBuffer.ByValue,`breakIntervalHours`: Double,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_run_car_corridor_smoke_test(`pbfPath`: RustBuffer.ByValue,`elevDir`: RustBuffer.ByValue,`breakIntervalHours`: Double,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_save_avoid_ferries(`dataDir`: RustBuffer.ByValue,`avoid`: Byte,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_save_avoid_ferries(`dataDir`: RustBuffer.ByValue,`avoid`: Byte,uniffi_out_err: Pointer, 
     ): Byte
-    external fun uniffi_navi_fn_func_save_bike_capability(`dataDir`: RustBuffer.ByValue,`capability`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_save_bike_capability(`dataDir`: RustBuffer.ByValue,`capability`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Byte
-    external fun uniffi_navi_fn_func_save_car_rest_settings(`dataDir`: RustBuffer.ByValue,`settings`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_save_car_rest_settings(`dataDir`: RustBuffer.ByValue,`settings`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Byte
-    external fun uniffi_navi_fn_func_save_ebike_config(`dataDir`: RustBuffer.ByValue,`config`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_save_ebike_config(`dataDir`: RustBuffer.ByValue,`config`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Byte
-    external fun uniffi_navi_fn_func_save_ev_car_config(`dataDir`: RustBuffer.ByValue,`config`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_save_ev_car_config(`dataDir`: RustBuffer.ByValue,`config`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Byte
-    external fun uniffi_navi_fn_func_save_fuel_config(`dataDir`: RustBuffer.ByValue,`config`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_save_fuel_config(`dataDir`: RustBuffer.ByValue,`config`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Byte
-    external fun uniffi_navi_fn_func_save_named_place(`dataDir`: RustBuffer.ByValue,`name`: RustBuffer.ByValue,`lat`: Double,`lon`: Double,`kind`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_save_named_place(`dataDir`: RustBuffer.ByValue,`name`: RustBuffer.ByValue,`lat`: Double,`lon`: Double,`kind`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_save_named_route(`dataDir`: RustBuffer.ByValue,`startLat`: Double,`startLon`: Double,`startName`: RustBuffer.ByValue,`endLat`: Double,`endLon`: Double,`endName`: RustBuffer.ByValue,`viaJson`: RustBuffer.ByValue,`profile`: RustBuffer.ByValue,`summaryJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_save_named_route(`dataDir`: RustBuffer.ByValue,`startLat`: Double,`startLon`: Double,`startName`: RustBuffer.ByValue,`endLat`: Double,`endLon`: Double,`endName`: RustBuffer.ByValue,`viaJson`: RustBuffer.ByValue,`profile`: RustBuffer.ByValue,`summaryJson`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_save_network_hut_member(`dataDir`: RustBuffer.ByValue,`isMember`: Byte,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_save_network_hut_member(`dataDir`: RustBuffer.ByValue,`isMember`: Byte,uniffi_out_err: Pointer, 
     ): Byte
-    external fun uniffi_navi_fn_func_save_prefer_official_networks(`dataDir`: RustBuffer.ByValue,`prefer`: Byte,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_save_prefer_official_networks(`dataDir`: RustBuffer.ByValue,`prefer`: Byte,uniffi_out_err: Pointer, 
     ): Byte
-    external fun uniffi_navi_fn_func_save_prefer_pilgrim_routes(`dataDir`: RustBuffer.ByValue,`prefer`: Byte,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_save_prefer_pilgrim_routes(`dataDir`: RustBuffer.ByValue,`prefer`: Byte,uniffi_out_err: Pointer, 
     ): Byte
-    external fun uniffi_navi_fn_func_save_profile_poi_radii(`dataDir`: RustBuffer.ByValue,`profile`: RustBuffer.ByValue,`settings`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_save_profile_poi_radii(`dataDir`: RustBuffer.ByValue,`profile`: RustBuffer.ByValue,`settings`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Byte
-    external fun uniffi_navi_fn_func_save_surface_routing_mode(`dataDir`: RustBuffer.ByValue,`mode`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_save_surface_routing_mode(`dataDir`: RustBuffer.ByValue,`mode`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Byte
-    external fun uniffi_navi_fn_func_save_truck_rest_settings(`dataDir`: RustBuffer.ByValue,`settings`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_save_truck_rest_settings(`dataDir`: RustBuffer.ByValue,`settings`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Byte
-    external fun uniffi_navi_fn_func_save_use_networked_cabins(`dataDir`: RustBuffer.ByValue,`prefer`: Byte,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_save_use_networked_cabins(`dataDir`: RustBuffer.ByValue,`prefer`: Byte,uniffi_out_err: Pointer, 
     ): Byte
-    external fun uniffi_navi_fn_func_save_use_unlocked_cabins(`dataDir`: RustBuffer.ByValue,`prefer`: Byte,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_save_use_unlocked_cabins(`dataDir`: RustBuffer.ByValue,`prefer`: Byte,uniffi_out_err: Pointer, 
     ): Byte
-    external fun uniffi_navi_fn_func_save_vehicle_limits(`dataDir`: RustBuffer.ByValue,`limits`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_save_vehicle_limits(`dataDir`: RustBuffer.ByValue,`limits`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Byte
-    external fun uniffi_navi_fn_func_schools_near_route_corridor_json(`schoolsJson`: RustBuffer.ByValue,`simSamplesJson`: RustBuffer.ByValue,`marginM`: Double,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_schools_near_route_corridor_json(`schoolsJson`: RustBuffer.ByValue,`simSamplesJson`: RustBuffer.ByValue,`marginM`: Double,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_search_places(`indexDbPath`: RustBuffer.ByValue,`query`: RustBuffer.ByValue,`limit`: Int,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_search_places(`indexDbPath`: RustBuffer.ByValue,`query`: RustBuffer.ByValue,`limit`: Int,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_search_places_biased(`indexDbPath`: RustBuffer.ByValue,`query`: RustBuffer.ByValue,`limit`: Int,`biasLat`: Double,`biasLon`: Double,`visibleRegion`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_search_places_biased(`indexDbPath`: RustBuffer.ByValue,`query`: RustBuffer.ByValue,`limit`: Int,`biasLat`: Double,`biasLon`: Double,`visibleRegion`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_set_accept_absurd_detour(`accept`: Byte,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_set_accept_absurd_detour(`accept`: Byte,uniffi_out_err: Pointer, 
     ): Unit
-    external fun uniffi_navi_fn_func_set_osm_weekly_reminder(`dataDir`: RustBuffer.ByValue,`enabled`: Byte,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_set_osm_weekly_reminder(`dataDir`: RustBuffer.ByValue,`enabled`: Byte,uniffi_out_err: Pointer, 
     ): Byte
-    external fun uniffi_navi_fn_func_set_place_search_locale(`locale`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_set_place_search_locale(`locale`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Unit
-    external fun uniffi_navi_fn_func_set_route_plan_timing_enabled(`enabled`: Byte,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_set_route_plan_timing_enabled(`enabled`: Byte,uniffi_out_err: Pointer, 
     ): Unit
-    external fun uniffi_navi_fn_func_set_test_index_phase_sleep_ms(`ms`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_set_test_index_phase_sleep_ms(`ms`: Long,uniffi_out_err: Pointer, 
     ): Unit
-    external fun uniffi_navi_fn_func_set_truck_exceptional_extension_armed(`dataDir`: RustBuffer.ByValue,`armed`: Byte,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_set_truck_exceptional_extension_armed(`dataDir`: RustBuffer.ByValue,`armed`: Byte,uniffi_out_err: Pointer, 
     ): Byte
-    external fun uniffi_navi_fn_func_sim_samples_json_from_lat_lon(`coordsJson`: RustBuffer.ByValue,`speedKmh`: Double,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_sim_samples_json_from_lat_lon(`coordsJson`: RustBuffer.ByValue,`speedKmh`: Double,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_speed_camera_jurisdiction_allows(`lat`: Double,`lon`: Double,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_speed_camera_jurisdiction_allows(`lat`: Double,`lon`: Double,uniffi_out_err: Pointer, 
     ): Byte
-    external fun uniffi_navi_fn_func_station_timeout_max_s(uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_station_timeout_max_s(uniffi_out_err: Pointer, 
     ): Long
-    external fun uniffi_navi_fn_func_suggest_geofabrik_path(`lat`: Double,`lon`: Double,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_suggest_geofabrik_path(`lat`: Double,`lon`: Double,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_travel_profile_locks_avoid_motorways(`profile`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_travel_profile_locks_avoid_motorways(`profile`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Byte
-    external fun uniffi_navi_fn_func_travel_profile_locks_avoid_tunnels(`profile`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_travel_profile_locks_avoid_tunnels(`profile`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Byte
-    external fun uniffi_navi_fn_func_travel_profile_menu_focus(`profile`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_travel_profile_menu_focus(`profile`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Byte
-    external fun uniffi_navi_fn_func_update_gps_fix(`lat`: Double,`lon`: Double,`available`: Byte,`speedKmh`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_update_gps_fix(`lat`: Double,`lon`: Double,`available`: Byte,`speedKmh`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Unit
-    external fun uniffi_navi_fn_func_warm_country_polys(uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_warm_country_polys(uniffi_out_err: Pointer, 
     ): Long
-    external fun uniffi_navi_fn_func_water_pois_along_polyline(`dataDir`: RustBuffer.ByValue,`pbfPath`: RustBuffer.ByValue,`polyline`: RustBuffer.ByValue,`sampleStepKm`: Double,`radiusM`: Double,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_water_pois_along_polyline(`dataDir`: RustBuffer.ByValue,`pbfPath`: RustBuffer.ByValue,`polyline`: RustBuffer.ByValue,`sampleStepKm`: Double,`radiusM`: Double,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_weather_attribution_text(uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_weather_attribution_text(uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_weather_icon_relative_path(`slug`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_weather_icon_relative_path(`slug`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_weather_map_max_symbols(uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_weather_map_icon_offset_x_px(uniffi_out_err: Pointer, 
+    ): Double
+    external fun uniffi_navi_fn_func_weather_map_icon_offset_y_px(uniffi_out_err: Pointer, 
+    ): Double
+    external fun uniffi_navi_fn_func_weather_map_max_symbols(uniffi_out_err: Pointer, 
     ): Int
-    external fun uniffi_navi_fn_func_weather_map_min_pixel_spacing(uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_weather_map_min_pixel_spacing(uniffi_out_err: Pointer, 
     ): Double
-    external fun uniffi_navi_fn_func_weather_map_place_kind(uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_weather_map_place_kind(uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_weather_map_symbols_default_enabled(uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_weather_map_place_kinds(uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_navi_fn_func_weather_map_symbols_default_enabled(uniffi_out_err: Pointer, 
     ): Byte
-    external fun uniffi_navi_fn_func_weather_map_symbols_json(`dataDir`: RustBuffer.ByValue,`indexDbPath`: RustBuffer.ByValue,`minLat`: Double,`minLon`: Double,`maxLat`: Double,`maxLon`: Double,`zoom`: Double,`weatherPluginEnabled`: Byte,`mapSymbolsEnabled`: Byte,`appActive`: Byte,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_weather_map_symbols_json(`dataDir`: RustBuffer.ByValue,`indexDbPath`: RustBuffer.ByValue,`minLat`: Double,`minLon`: Double,`maxLat`: Double,`maxLon`: Double,`zoom`: Double,`weatherPluginEnabled`: Byte,`mapSymbolsEnabled`: Byte,`appActive`: Byte,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_weather_map_zoom_max(uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_weather_map_zoom_max(uniffi_out_err: Pointer, 
     ): Double
-    external fun uniffi_navi_fn_func_weather_plugin_default_enabled(uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_weather_plugin_default_enabled(uniffi_out_err: Pointer, 
     ): Byte
-    external fun uniffi_navi_fn_func_weather_read_json(`dataDir`: RustBuffer.ByValue,`lat`: Double,`lon`: Double,`radiusM`: Double,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_weather_read_json(`dataDir`: RustBuffer.ByValue,`lat`: Double,`lon`: Double,`radiusM`: Double,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_weather_refresh_json(`dataDir`: RustBuffer.ByValue,`lat`: Double,`lon`: Double,`enabled`: Byte,`appActive`: Byte,`manual`: Byte,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_weather_refresh_json(`dataDir`: RustBuffer.ByValue,`lat`: Double,`lon`: Double,`enabled`: Byte,`appActive`: Byte,`manual`: Byte,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_camping_plugin_camp_here_tonight(`lat`: Double,`lon`: Double,`countryIso`: RustBuffer.ByValue,`subdivisionIso`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_camping_plugin_camp_here_tonight(`lat`: Double,`lon`: Double,`countryIso`: RustBuffer.ByValue,`subdivisionIso`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_camping_plugin_capability_sources_json(uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_camping_plugin_capability_sources_json(uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_camping_plugin_clear_clock_override(uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_camping_plugin_clear_clock_override(uniffi_out_err: Pointer, 
     ): Unit
-    external fun uniffi_navi_fn_func_camping_plugin_configure(`filesDir`: RustBuffer.ByValue,`dataDir`: RustBuffer.ByValue,`timezone`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_camping_plugin_configure(`filesDir`: RustBuffer.ByValue,`dataDir`: RustBuffer.ByValue,`timezone`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Unit
-    external fun uniffi_navi_fn_func_camping_plugin_evaluation_backend(uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_camping_plugin_evaluation_backend(uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_camping_plugin_install_guest(`name`: RustBuffer.ByValue,`manifestJson`: RustBuffer.ByValue,`wasmBytes`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_camping_plugin_install_guest(`name`: RustBuffer.ByValue,`manifestJson`: RustBuffer.ByValue,`wasmBytes`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_camping_plugin_is_enabled(uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_camping_plugin_is_enabled(uniffi_out_err: Pointer, 
     ): Byte
-    external fun uniffi_navi_fn_func_camping_plugin_peek_clock(uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_camping_plugin_peek_clock(uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_camping_plugin_run_isolation_guest(`name`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_camping_plugin_run_isolation_guest(`name`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_camping_plugin_run_suggest(`jobJson`: RustBuffer.ByValue,`timezone`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_camping_plugin_run_suggest(`jobJson`: RustBuffer.ByValue,`timezone`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_camping_plugin_session_disabled_reason(uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_camping_plugin_session_disabled_reason(uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_camping_plugin_set_clock_ymd(`year`: Int,`month`: Int,`day`: Int,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_camping_plugin_set_clock_ymd(`year`: Int,`month`: Int,`day`: Int,uniffi_out_err: Pointer, 
     ): Unit
-    external fun uniffi_navi_fn_func_camping_plugin_set_enabled(`enabled`: Byte,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_camping_plugin_set_enabled(`enabled`: Byte,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_camping_plugin_set_nav_context(`waypointsJson`: RustBuffer.ByValue,`destLat`: RustBuffer.ByValue,`destLon`: RustBuffer.ByValue,`profile`: RustBuffer.ByValue,`professionalDriver`: Byte,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_camping_plugin_set_nav_context(`waypointsJson`: RustBuffer.ByValue,`destLat`: RustBuffer.ByValue,`destLon`: RustBuffer.ByValue,`profile`: RustBuffer.ByValue,`professionalDriver`: Byte,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_camping_plugin_set_pack_dirs(`packDirsJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_camping_plugin_set_pack_dirs(`packDirsJson`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_camping_plugin_set_residency_country(`iso`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_camping_plugin_set_residency_country(`iso`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_camping_plugin_set_timezone(`timezone`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_camping_plugin_set_timezone(`timezone`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Unit
-    external fun uniffi_navi_fn_func_camping_plugin_suggest_along_route(`maxSuggestions`: Int,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_camping_plugin_suggest_along_route(`maxSuggestions`: Int,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_camping_plugin_undo_camp_here_tonight(`lat`: Double,`lon`: Double,`countryIso`: RustBuffer.ByValue,`subdivisionIso`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_camping_plugin_undo_camp_here_tonight(`lat`: Double,`lon`: Double,`countryIso`: RustBuffer.ByValue,`subdivisionIso`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_cat_plugin_benshi_gate_product(`vendorId`: Byte,`productId`: Int,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_cat_plugin_benshi_gate_product(`vendorId`: Byte,`productId`: Int,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_cat_plugin_benshi_vr_n76_product_ids(uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_cat_plugin_benshi_vr_n76_product_ids(uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_cat_plugin_configure(`filesDir`: RustBuffer.ByValue,`dataDir`: RustBuffer.ByValue,`timezone`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_cat_plugin_configure(`filesDir`: RustBuffer.ByValue,`dataDir`: RustBuffer.ByValue,`timezone`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Unit
-    external fun uniffi_navi_fn_func_cat_plugin_connect_benshi(`scratchChannel`: Byte,`pipe`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_cat_plugin_connect_benshi(`scratchChannel`: Byte,`pipe`: Long,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_cat_plugin_connect_benshi_lab(`scratchChannel`: Byte,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_cat_plugin_connect_benshi_lab(`scratchChannel`: Byte,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_cat_plugin_connect_ffi(`model`: Int,`allowBeta`: Byte,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_cat_plugin_connect_ffi(`model`: Int,`allowBeta`: Byte,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_cat_plugin_connect_tcp(`host`: RustBuffer.ByValue,`port`: Short,`allowBeta`: Byte,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_cat_plugin_connect_tcp(`host`: RustBuffer.ByValue,`port`: Short,`allowBeta`: Byte,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_cat_plugin_disconnect(uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_cat_plugin_disconnect(uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_cat_plugin_install_guest(`name`: RustBuffer.ByValue,`manifestJson`: RustBuffer.ByValue,`wasmBytes`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_cat_plugin_install_guest(`name`: RustBuffer.ByValue,`manifestJson`: RustBuffer.ByValue,`wasmBytes`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_cat_plugin_is_enabled(uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_cat_plugin_is_enabled(uniffi_out_err: Pointer, 
     ): Byte
-    external fun uniffi_navi_fn_func_cat_plugin_network_follow_json(`requestJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_cat_plugin_network_follow_json(`requestJson`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_cat_plugin_repeater_list_ui_json(`lat`: Double,`lon`: Double,`radiusKm`: Double,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_cat_plugin_repeater_list_ui_json(`lat`: Double,`lon`: Double,`radiusKm`: Double,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_cat_plugin_repeater_query_json(`lat`: Double,`lon`: Double,`radiusKm`: Double,`networkId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_cat_plugin_repeater_query_json(`lat`: Double,`lon`: Double,`radiusKm`: Double,`networkId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_cat_plugin_set_enabled(`enabled`: Byte,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_cat_plugin_set_enabled(`enabled`: Byte,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_cat_plugin_set_position(`lat`: Double,`lon`: Double,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_cat_plugin_set_position(`lat`: Double,`lon`: Double,uniffi_out_err: Pointer, 
     ): Unit
-    external fun uniffi_navi_fn_func_cat_plugin_set_time_scale(`scale`: Double,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_cat_plugin_set_time_scale(`scale`: Double,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_cat_plugin_status_json(uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_cat_plugin_status_json(uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_cat_plugin_tick_guest(uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_cat_plugin_tick_guest(uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_cat_plugin_update_repeaters_from_server(`baseUrl`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_cat_plugin_update_repeaters_from_server(`baseUrl`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_cat_plugin_vfo_set_json(`requestJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_cat_plugin_vfo_set_json(`requestJson`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_gpx_parse_json(`text`: RustBuffer.ByValue,`maxPointsPerLine`: Int,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_gpx_parse_json(`text`: RustBuffer.ByValue,`maxPointsPerLine`: Int,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_imu_plugin_android_sensor_types(`kindCode`: Int,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_imu_plugin_android_sensor_types(`kindCode`: Int,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_imu_plugin_calibration_instruction(uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_imu_plugin_calibration_instruction(uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_imu_plugin_configure(`filesDir`: RustBuffer.ByValue,`platform`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_imu_plugin_configure(`filesDir`: RustBuffer.ByValue,`platform`: Long,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_imu_plugin_install_guest(`manifestJson`: RustBuffer.ByValue,`wasmBytes`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_imu_plugin_install_guest(`manifestJson`: RustBuffer.ByValue,`wasmBytes`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_imu_plugin_is_enabled(uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_imu_plugin_is_enabled(uniffi_out_err: Pointer, 
     ): Byte
-    external fun uniffi_navi_fn_func_imu_plugin_registered_sensor_codes(uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_imu_plugin_registered_sensor_codes(uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_imu_plugin_release_sensors(uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_imu_plugin_release_sensors(uniffi_out_err: Pointer, 
     ): Unit
-    external fun uniffi_navi_fn_func_imu_plugin_request_calibrate(uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_imu_plugin_request_calibrate(uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_imu_plugin_request_reset(uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_imu_plugin_request_reset(uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_imu_plugin_sensor_codes(uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_imu_plugin_sensor_codes(uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_imu_plugin_session_disabled_reason(uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_imu_plugin_session_disabled_reason(uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_imu_plugin_set_enabled(`enabled`: Byte,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_imu_plugin_set_enabled(`enabled`: Byte,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_imu_plugin_tick(uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_imu_plugin_tick(uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_cluster_assemble_guidance_json(`routeActive`: Byte,`lat`: RustBuffer.ByValue,`lon`: RustBuffer.ByValue,`headingDeg`: RustBuffer.ByValue,`speedKmh`: RustBuffer.ByValue,`hAccM`: RustBuffer.ByValue,`speedLimitKmh`: RustBuffer.ByValue,`overspeed`: Byte,`maneuverType`: RustBuffer.ByValue,`maneuverIconKey`: RustBuffer.ByValue,`maneuverDistanceM`: RustBuffer.ByValue,`maneuverStreetName`: RustBuffer.ByValue,`ecoEnabled`: Byte,`ecoProfile`: RustBuffer.ByValue,`tripEta`: RustBuffer.ByValue,`tripRemainingDurationS`: RustBuffer.ByValue,`tripRemainingDistanceM`: RustBuffer.ByValue,`restActive`: Byte,`restMinutesToBreak`: RustBuffer.ByValue,`restDistanceToBreakM`: RustBuffer.ByValue,`attitudeYawDeg`: RustBuffer.ByValue,`attitudeRollDeg`: RustBuffer.ByValue,`attitudePitchDeg`: RustBuffer.ByValue,`attitudeHeadingDeg`: RustBuffer.ByValue,`imuCalibrated`: RustBuffer.ByValue,`routePolyline`: RustBuffer.ByValue,`roadSignWarningJson`: RustBuffer.ByValue,`childrenWarningJson`: RustBuffer.ByValue,`cameraWarningJson`: RustBuffer.ByValue,`camerasOptedIn`: Byte,`ts`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_cluster_assemble_guidance_json(`routeActive`: Byte,`lat`: RustBuffer.ByValue,`lon`: RustBuffer.ByValue,`headingDeg`: RustBuffer.ByValue,`speedKmh`: RustBuffer.ByValue,`hAccM`: RustBuffer.ByValue,`speedLimitKmh`: RustBuffer.ByValue,`overspeed`: Byte,`maneuverType`: RustBuffer.ByValue,`maneuverIconKey`: RustBuffer.ByValue,`maneuverDistanceM`: RustBuffer.ByValue,`maneuverStreetName`: RustBuffer.ByValue,`ecoEnabled`: Byte,`ecoProfile`: RustBuffer.ByValue,`tripEta`: RustBuffer.ByValue,`tripRemainingDurationS`: RustBuffer.ByValue,`tripRemainingDistanceM`: RustBuffer.ByValue,`restActive`: Byte,`restMinutesToBreak`: RustBuffer.ByValue,`restDistanceToBreakM`: RustBuffer.ByValue,`attitudeYawDeg`: RustBuffer.ByValue,`attitudeRollDeg`: RustBuffer.ByValue,`attitudePitchDeg`: RustBuffer.ByValue,`attitudeHeadingDeg`: RustBuffer.ByValue,`imuCalibrated`: RustBuffer.ByValue,`routePolyline`: RustBuffer.ByValue,`roadSignWarningJson`: RustBuffer.ByValue,`childrenWarningJson`: RustBuffer.ByValue,`cameraWarningJson`: RustBuffer.ByValue,`camerasOptedIn`: Byte,`ts`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_cluster_plugin_configure(`filesDir`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_cluster_plugin_configure(`filesDir`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_cluster_plugin_drain_usb_ndjson(uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_cluster_plugin_drain_usb_ndjson(uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_cluster_plugin_get_endpoints(uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_cluster_plugin_get_endpoints(uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_cluster_plugin_get_sink_kind(uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_cluster_plugin_get_sink_kind(uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_cluster_plugin_install_guest(`manifestJson`: RustBuffer.ByValue,`wasmBytes`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_cluster_plugin_install_guest(`manifestJson`: RustBuffer.ByValue,`wasmBytes`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_cluster_plugin_is_enabled(uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_cluster_plugin_is_enabled(uniffi_out_err: Pointer, 
     ): Byte
-    external fun uniffi_navi_fn_func_cluster_plugin_last_publish_json(uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_cluster_plugin_last_publish_json(uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_cluster_plugin_set_enabled(`enabled`: Byte,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_cluster_plugin_set_enabled(`enabled`: Byte,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_cluster_plugin_set_endpoints(`jsonUdpHost`: RustBuffer.ByValue,`jsonUdpPort`: Int,`kuksaHost`: RustBuffer.ByValue,`kuksaPort`: Int,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_cluster_plugin_set_endpoints(`jsonUdpHost`: RustBuffer.ByValue,`jsonUdpPort`: Int,`kuksaHost`: RustBuffer.ByValue,`kuksaPort`: Int,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_cluster_plugin_set_guidance_json(`guidanceJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_cluster_plugin_set_guidance_json(`guidanceJson`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_cluster_plugin_set_sink_kind(`kind`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_cluster_plugin_set_sink_kind(`kind`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_cluster_plugin_tick(uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_cluster_plugin_tick(uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_comaps_category_keys(uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_comaps_category_keys(uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_comaps_category_query(`key`: RustBuffer.ByValue,`locale`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_comaps_category_query(`key`: RustBuffer.ByValue,`locale`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_comaps_leaf_for_point(`lat`: Double,`lon`: Double,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_comaps_leaf_for_point(`lat`: Double,`lon`: Double,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_comaps_leaves_missing_vehicle_limits(`leafIds`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_comaps_leaves_missing_vehicle_limits(`leafIds`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_comaps_native_available(uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_comaps_native_available(uniffi_out_err: Pointer, 
     ): Byte
-    external fun uniffi_navi_fn_func_comaps_poi_category_mappings(uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_comaps_poi_category_mappings(uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_comaps_quick_category_key(`name`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_comaps_quick_category_key(`name`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_comaps_reverse_geocode(`lat`: Double,`lon`: Double,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_comaps_reverse_geocode(`lat`: Double,`lon`: Double,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_comaps_route_once(`storagePath`: RustBuffer.ByValue,`writablePath`: RustBuffer.ByValue,`sidecarDir`: RustBuffer.ByValue,`profile`: RustBuffer.ByValue,`fromLat`: Double,`fromLon`: Double,`toLat`: Double,`toLon`: Double,`wetlandHook`: Byte,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_comaps_route_once(`storagePath`: RustBuffer.ByValue,`writablePath`: RustBuffer.ByValue,`sidecarDir`: RustBuffer.ByValue,`profile`: RustBuffer.ByValue,`fromLat`: Double,`fromLon`: Double,`toLat`: Double,`toLon`: Double,`wetlandHook`: Byte,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_comaps_search_cancel(`requestId`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_comaps_search_cancel(`requestId`: Long,uniffi_out_err: Pointer, 
     ): Unit
-    external fun uniffi_navi_fn_func_comaps_search_clear_viewport(uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_comaps_search_clear_viewport(uniffi_out_err: Pointer, 
     ): Unit
-    external fun uniffi_navi_fn_func_comaps_search_enabled(uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_comaps_search_enabled(uniffi_out_err: Pointer, 
     ): Byte
-    external fun uniffi_navi_fn_func_comaps_search_merge(`query`: RustBuffer.ByValue,`categoryMode`: Byte,`comapsHits`: RustBuffer.ByValue,`naviHits`: RustBuffer.ByValue,`limit`: Int,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_comaps_search_merge(`query`: RustBuffer.ByValue,`categoryMode`: Byte,`comapsHits`: RustBuffer.ByValue,`naviHits`: RustBuffer.ByValue,`limit`: Int,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_comaps_search_set_locale(`locale`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_comaps_search_set_locale(`locale`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Unit
-    external fun uniffi_navi_fn_func_comaps_search_set_position(`lat`: Double,`lon`: Double,`hasPosition`: Byte,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_comaps_search_set_position(`lat`: Double,`lon`: Double,`hasPosition`: Byte,uniffi_out_err: Pointer, 
     ): Unit
-    external fun uniffi_navi_fn_func_comaps_search_set_viewport(`minLat`: Double,`minLon`: Double,`maxLat`: Double,`maxLon`: Double,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_comaps_search_set_viewport(`minLat`: Double,`minLon`: Double,`maxLat`: Double,`maxLon`: Double,uniffi_out_err: Pointer, 
     ): Unit
-    external fun uniffi_navi_fn_func_comaps_search_start(`query`: RustBuffer.ByValue,`isCategory`: Byte,`maxResults`: Int,`listener`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_comaps_search_start(`query`: RustBuffer.ByValue,`isCategory`: Byte,`maxResults`: Int,`listener`: Long,uniffi_out_err: Pointer, 
     ): Long
-    external fun uniffi_navi_fn_func_comaps_session_cancel(uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_comaps_session_cancel(uniffi_out_err: Pointer, 
     ): Unit
-    external fun uniffi_navi_fn_func_comaps_session_close(uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_comaps_session_close(uniffi_out_err: Pointer, 
     ): Unit
-    external fun uniffi_navi_fn_func_comaps_session_is_open(uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_comaps_session_is_open(uniffi_out_err: Pointer, 
     ): Byte
-    external fun uniffi_navi_fn_func_comaps_session_open(`storagePath`: RustBuffer.ByValue,`writablePath`: RustBuffer.ByValue,`sidecarDir`: RustBuffer.ByValue,`loadWetlandSidecars`: Byte,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_comaps_session_open(`storagePath`: RustBuffer.ByValue,`writablePath`: RustBuffer.ByValue,`sidecarDir`: RustBuffer.ByValue,`loadWetlandSidecars`: Byte,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_comaps_session_route(`profile`: RustBuffer.ByValue,`fromLat`: Double,`fromLon`: Double,`toLat`: Double,`toLon`: Double,`wetlandHook`: Byte,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_comaps_session_route(`profile`: RustBuffer.ByValue,`fromLat`: Double,`fromLon`: Double,`toLat`: Double,`toLon`: Double,`wetlandHook`: Byte,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_comaps_session_set_avoid_options(`avoidToll`: Byte,`avoidMotorway`: Byte,`avoidFerry`: Byte,`avoidDirty`: Byte,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_comaps_session_set_avoid_options(`avoidToll`: Byte,`avoidMotorway`: Byte,`avoidFerry`: Byte,`avoidDirty`: Byte,uniffi_out_err: Pointer, 
     ): Unit
-    external fun uniffi_navi_fn_func_comaps_session_set_avoid_tunnels(`avoidTunnels`: Byte,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_comaps_session_set_avoid_tunnels(`avoidTunnels`: Byte,uniffi_out_err: Pointer, 
     ): Unit
-    external fun uniffi_navi_fn_func_comaps_session_set_bike_wetland(`enabled`: Byte,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_comaps_session_set_bike_wetland(`enabled`: Byte,uniffi_out_err: Pointer, 
     ): Unit
-    external fun uniffi_navi_fn_func_comaps_session_set_optimize(`mode`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_comaps_session_set_optimize(`mode`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Unit
-    external fun uniffi_navi_fn_func_comaps_session_set_turns_locale(`locale`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_comaps_session_set_turns_locale(`locale`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Unit
-    external fun uniffi_navi_fn_func_comaps_session_set_vehicle(`limits`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_comaps_session_set_vehicle(`limits`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Unit
-    external fun uniffi_navi_fn_func_comaps_session_snap_suggestion(`profile`: RustBuffer.ByValue,`code`: RustBuffer.ByValue,`lat`: Double,`lon`: Double,`radiusM`: Double,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_comaps_session_snap_suggestion(`profile`: RustBuffer.ByValue,`code`: RustBuffer.ByValue,`lat`: Double,`lon`: Double,`radiusM`: Double,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_comaps_set_platform_locked(`locked`: Byte,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_comaps_set_platform_locked(`locked`: Byte,uniffi_out_err: Pointer, 
     ): Unit
-    external fun uniffi_navi_fn_func_mwm_production_planner_active(uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_mwm_production_planner_active(uniffi_out_err: Pointer, 
     ): Byte
-    external fun uniffi_navi_fn_func_set_mwm_production_planner_active(`active`: Byte,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_set_mwm_production_planner_active(`active`: Byte,uniffi_out_err: Pointer, 
     ): Unit
-    external fun uniffi_navi_fn_func_mwm_install_cancel(uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_mwm_install_cancel(uniffi_out_err: Pointer, 
     ): Unit
-    external fun uniffi_navi_fn_func_mwm_install_leaves(`dataDir`: RustBuffer.ByValue,`naviOrigin`: RustBuffer.ByValue,`leafIds`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_mwm_install_leaves(`dataDir`: RustBuffer.ByValue,`naviOrigin`: RustBuffer.ByValue,`leafIds`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_mwm_install_progress(uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_mwm_install_progress(uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_mwm_installed(`dataDir`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_mwm_installed(`dataDir`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_mwm_list_regions(`naviOrigin`: RustBuffer.ByValue,`dataDir`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_mwm_list_regions(`naviOrigin`: RustBuffer.ByValue,`dataDir`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_mwm_sideload_overviews(`dataDir`: RustBuffer.ByValue,`trialDir`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_mwm_sideload_overviews(`dataDir`: RustBuffer.ByValue,`trialDir`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_mwm_migration_discard(`dataDir`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_mwm_migration_discard(`dataDir`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Byte
-    external fun uniffi_navi_fn_func_mwm_migration_forget_kept(`dataDir`: RustBuffer.ByValue,`regionId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_mwm_migration_forget_kept(`dataDir`: RustBuffer.ByValue,`regionId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Byte
-    external fun uniffi_navi_fn_func_mwm_migration_kept_regions(`dataDir`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_mwm_migration_kept_regions(`dataDir`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_mwm_migration_later_until(`dataDir`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_mwm_migration_later_until(`dataDir`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Long
-    external fun uniffi_navi_fn_func_mwm_migration_old_maps_decision(`dataDir`: RustBuffer.ByValue,`decision`: RustBuffer.ByValue,`bytesFreed`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_mwm_migration_old_maps_decision(`dataDir`: RustBuffer.ByValue,`decision`: RustBuffer.ByValue,`bytesFreed`: Long,uniffi_out_err: Pointer, 
     ): Byte
-    external fun uniffi_navi_fn_func_mwm_migration_pause(uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_mwm_migration_pause(uniffi_out_err: Pointer, 
     ): Unit
-    external fun uniffi_navi_fn_func_mwm_migration_plan(`dataDir`: RustBuffer.ByValue,`naviOrigin`: RustBuffer.ByValue,`detectedJson`: RustBuffer.ByValue,`selectedJson`: RustBuffer.ByValue,`excludedJson`: RustBuffer.ByValue,`freeBytes`: Long,`forceRefresh`: Byte,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_mwm_migration_plan(`dataDir`: RustBuffer.ByValue,`naviOrigin`: RustBuffer.ByValue,`detectedJson`: RustBuffer.ByValue,`selectedJson`: RustBuffer.ByValue,`excludedJson`: RustBuffer.ByValue,`freeBytes`: Long,`forceRefresh`: Byte,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_mwm_migration_progress(`dataDir`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_mwm_migration_progress(`dataDir`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_mwm_migration_remind_later(`dataDir`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_mwm_migration_remind_later(`dataDir`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Long
-    external fun uniffi_navi_fn_func_mwm_migration_run(`dataDir`: RustBuffer.ByValue,`naviOrigin`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_mwm_migration_run(`dataDir`: RustBuffer.ByValue,`naviOrigin`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_mwm_migration_running(uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_mwm_migration_running(uniffi_out_err: Pointer, 
     ): Byte
-    external fun uniffi_navi_fn_func_mwm_migration_set_status(`dataDir`: RustBuffer.ByValue,`status`: RustBuffer.ByValue,`error`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_mwm_migration_set_status(`dataDir`: RustBuffer.ByValue,`status`: RustBuffer.ByValue,`error`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Byte
-    external fun uniffi_navi_fn_func_mwm_migration_set_wifi_only(`dataDir`: RustBuffer.ByValue,`wifiOnly`: Byte,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_mwm_migration_set_wifi_only(`dataDir`: RustBuffer.ByValue,`wifiOnly`: Byte,uniffi_out_err: Pointer, 
     ): Byte
-    external fun uniffi_navi_fn_func_mwm_migration_should_offer(`dataDir`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_mwm_migration_should_offer(`dataDir`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Byte
-    external fun uniffi_navi_fn_func_mwm_migration_start(`dataDir`: RustBuffer.ByValue,`naviOrigin`: RustBuffer.ByValue,`detectedJson`: RustBuffer.ByValue,`selectedJson`: RustBuffer.ByValue,`excludedJson`: RustBuffer.ByValue,`freeBytes`: Long,`wifiOnly`: Byte,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_mwm_migration_start(`dataDir`: RustBuffer.ByValue,`naviOrigin`: RustBuffer.ByValue,`detectedJson`: RustBuffer.ByValue,`selectedJson`: RustBuffer.ByValue,`excludedJson`: RustBuffer.ByValue,`freeBytes`: Long,`wifiOnly`: Byte,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_mwm_migration_state(`dataDir`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_mwm_migration_state(`dataDir`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_mwm_migration_verify(`dataDir`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_mwm_migration_verify(`dataDir`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_mwm_storage_delete_block_reason(`dataDir`: RustBuffer.ByValue,`leafId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_mwm_storage_delete_block_reason(`dataDir`: RustBuffer.ByValue,`leafId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_mwm_storage_delete_leaf(`dataDir`: RustBuffer.ByValue,`leafId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_mwm_storage_delete_leaf(`dataDir`: RustBuffer.ByValue,`leafId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_mwm_storage_delete_old_releases(`dataDir`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_mwm_storage_delete_old_releases(`dataDir`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_navi_fn_func_mwm_storage_summary(`dataDir`: RustBuffer.ByValue,`naviOrigin`: RustBuffer.ByValue,`refresh`: Byte,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_navi_fn_func_mwm_storage_summary(`dataDir`: RustBuffer.ByValue,`naviOrigin`: RustBuffer.ByValue,`refresh`: Byte,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun ffi_navi_rustbuffer_alloc(`size`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    external fun ffi_navi_rustbuffer_alloc(`size`: Long,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun ffi_navi_rustbuffer_from_bytes(`bytes`: ForeignBytes.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun ffi_navi_rustbuffer_from_bytes(`bytes`: ForeignBytes.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun ffi_navi_rustbuffer_free(`buf`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun ffi_navi_rustbuffer_free(`buf`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Unit
-    external fun ffi_navi_rustbuffer_reserve(`buf`: RustBuffer.ByValue,`additional`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    external fun ffi_navi_rustbuffer_reserve(`buf`: RustBuffer.ByValue,`additional`: Long,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun ffi_navi_rust_future_poll_u8(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
     ): Unit
@@ -2242,7 +2313,7 @@ internal object UniffiLib {
     ): Unit
     external fun ffi_navi_rust_future_free_u8(`handle`: Long,
     ): Unit
-    external fun ffi_navi_rust_future_complete_u8(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    external fun ffi_navi_rust_future_complete_u8(`handle`: Long,uniffi_out_err: Pointer, 
     ): Int
     external fun ffi_navi_rust_future_poll_i8(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
     ): Unit
@@ -2250,7 +2321,7 @@ internal object UniffiLib {
     ): Unit
     external fun ffi_navi_rust_future_free_i8(`handle`: Long,
     ): Unit
-    external fun ffi_navi_rust_future_complete_i8(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    external fun ffi_navi_rust_future_complete_i8(`handle`: Long,uniffi_out_err: Pointer, 
     ): Byte
     external fun ffi_navi_rust_future_poll_u16(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
     ): Unit
@@ -2258,7 +2329,7 @@ internal object UniffiLib {
     ): Unit
     external fun ffi_navi_rust_future_free_u16(`handle`: Long,
     ): Unit
-    external fun ffi_navi_rust_future_complete_u16(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    external fun ffi_navi_rust_future_complete_u16(`handle`: Long,uniffi_out_err: Pointer, 
     ): Int
     external fun ffi_navi_rust_future_poll_i16(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
     ): Unit
@@ -2266,7 +2337,7 @@ internal object UniffiLib {
     ): Unit
     external fun ffi_navi_rust_future_free_i16(`handle`: Long,
     ): Unit
-    external fun ffi_navi_rust_future_complete_i16(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    external fun ffi_navi_rust_future_complete_i16(`handle`: Long,uniffi_out_err: Pointer, 
     ): Short
     external fun ffi_navi_rust_future_poll_u32(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
     ): Unit
@@ -2274,7 +2345,7 @@ internal object UniffiLib {
     ): Unit
     external fun ffi_navi_rust_future_free_u32(`handle`: Long,
     ): Unit
-    external fun ffi_navi_rust_future_complete_u32(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    external fun ffi_navi_rust_future_complete_u32(`handle`: Long,uniffi_out_err: Pointer, 
     ): Int
     external fun ffi_navi_rust_future_poll_i32(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
     ): Unit
@@ -2282,7 +2353,7 @@ internal object UniffiLib {
     ): Unit
     external fun ffi_navi_rust_future_free_i32(`handle`: Long,
     ): Unit
-    external fun ffi_navi_rust_future_complete_i32(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    external fun ffi_navi_rust_future_complete_i32(`handle`: Long,uniffi_out_err: Pointer, 
     ): Int
     external fun ffi_navi_rust_future_poll_u64(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
     ): Unit
@@ -2290,7 +2361,7 @@ internal object UniffiLib {
     ): Unit
     external fun ffi_navi_rust_future_free_u64(`handle`: Long,
     ): Unit
-    external fun ffi_navi_rust_future_complete_u64(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    external fun ffi_navi_rust_future_complete_u64(`handle`: Long,uniffi_out_err: Pointer, 
     ): Long
     external fun ffi_navi_rust_future_poll_i64(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
     ): Unit
@@ -2298,7 +2369,7 @@ internal object UniffiLib {
     ): Unit
     external fun ffi_navi_rust_future_free_i64(`handle`: Long,
     ): Unit
-    external fun ffi_navi_rust_future_complete_i64(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    external fun ffi_navi_rust_future_complete_i64(`handle`: Long,uniffi_out_err: Pointer, 
     ): Long
     external fun ffi_navi_rust_future_poll_f32(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
     ): Unit
@@ -2306,7 +2377,7 @@ internal object UniffiLib {
     ): Unit
     external fun ffi_navi_rust_future_free_f32(`handle`: Long,
     ): Unit
-    external fun ffi_navi_rust_future_complete_f32(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    external fun ffi_navi_rust_future_complete_f32(`handle`: Long,uniffi_out_err: Pointer, 
     ): Float
     external fun ffi_navi_rust_future_poll_f64(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
     ): Unit
@@ -2314,7 +2385,7 @@ internal object UniffiLib {
     ): Unit
     external fun ffi_navi_rust_future_free_f64(`handle`: Long,
     ): Unit
-    external fun ffi_navi_rust_future_complete_f64(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    external fun ffi_navi_rust_future_complete_f64(`handle`: Long,uniffi_out_err: Pointer, 
     ): Double
     external fun ffi_navi_rust_future_poll_rust_buffer(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
     ): Unit
@@ -2322,7 +2393,7 @@ internal object UniffiLib {
     ): Unit
     external fun ffi_navi_rust_future_free_rust_buffer(`handle`: Long,
     ): Unit
-    external fun ffi_navi_rust_future_complete_rust_buffer(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    external fun ffi_navi_rust_future_complete_rust_buffer(`handle`: Long,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun ffi_navi_rust_future_poll_void(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
     ): Unit
@@ -2330,7 +2401,7 @@ internal object UniffiLib {
     ): Unit
     external fun ffi_navi_rust_future_free_void(`handle`: Long,
     ): Unit
-    external fun ffi_navi_rust_future_complete_void(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    external fun ffi_navi_rust_future_complete_void(`handle`: Long,uniffi_out_err: Pointer, 
     ): Unit
 
         
@@ -2338,7 +2409,7 @@ internal object UniffiLib {
 
 private fun uniffiCheckContractApiVersion(lib: IntegrityCheckingUniffiLib) {
     // Get the bindings contract version from our ComponentInterface
-    val bindings_contract_version = 30
+    val bindings_contract_version = 33
     // Get the scaffolding contract version by calling the into the dylib
     val scaffolding_contract_version = lib.ffi_navi_uniffi_contract_version()
     if (bindings_contract_version != scaffolding_contract_version) {
@@ -2347,1063 +2418,1072 @@ private fun uniffiCheckContractApiVersion(lib: IntegrityCheckingUniffiLib) {
 }
 @Suppress("UNUSED_PARAMETER")
 private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
-    if ((lib.uniffi_navi_checksum_func_apply_osm_update() and 0xFFFF) != 45572) {
+    if ((lib.uniffi_navi_checksum_func_apply_osm_update() and 0xFFFF) != 9056) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_approach_appear_m() and 0xFFFF) != 46563) {
+    if ((lib.uniffi_navi_checksum_func_approach_appear_m() and 0xFFFF) != 53001) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_approach_hide_m() and 0xFFFF) != 65060) {
+    if ((lib.uniffi_navi_checksum_func_approach_hide_m() and 0xFFFF) != 39298) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_approach_phase_for_distance() and 0xFFFF) != 30649) {
+    if ((lib.uniffi_navi_checksum_func_approach_phase_for_distance() and 0xFFFF) != 54152) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_approach_urgency_m() and 0xFFFF) != 45184) {
+    if ((lib.uniffi_navi_checksum_func_approach_urgency_m() and 0xFFFF) != 54354) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_bind_geofabrik_region() and 0xFFFF) != 25069) {
+    if ((lib.uniffi_navi_checksum_func_bind_geofabrik_region() and 0xFFFF) != 34460) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_cancel_in_flight_plan() and 0xFFFF) != 14620) {
+    if ((lib.uniffi_navi_checksum_func_cancel_in_flight_plan() and 0xFFFF) != 18205) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_check_osm_updates() and 0xFFFF) != 22664) {
+    if ((lib.uniffi_navi_checksum_func_check_osm_updates() and 0xFFFF) != 26450) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_clear_localized_route_streets_cache() and 0xFFFF) != 2982) {
+    if ((lib.uniffi_navi_checksum_func_clear_localized_route_streets_cache() and 0xFFFF) != 37741) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_clear_place_index_region_rows() and 0xFFFF) != 8312) {
+    if ((lib.uniffi_navi_checksum_func_clear_place_index_region_rows() and 0xFFFF) != 56074) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_convert_progress_clear() and 0xFFFF) != 12004) {
+    if ((lib.uniffi_navi_checksum_func_convert_progress_clear() and 0xFFFF) != 17683) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_convert_progress_snapshot() and 0xFFFF) != 28171) {
+    if ((lib.uniffi_navi_checksum_func_convert_progress_snapshot() and 0xFFFF) != 32982) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_corridor_skeleton_is_ready() and 0xFFFF) != 52338) {
+    if ((lib.uniffi_navi_checksum_func_corridor_skeleton_is_ready() and 0xFFFF) != 46916) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_corridor_skeleton_progress_snapshot() and 0xFFFF) != 31391) {
+    if ((lib.uniffi_navi_checksum_func_corridor_skeleton_progress_snapshot() and 0xFFFF) != 6836) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_country_iso_at() and 0xFFFF) != 819) {
+    if ((lib.uniffi_navi_checksum_func_country_iso_at() and 0xFFFF) != 10840) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_country_polys_ready() and 0xFFFF) != 885) {
+    if ((lib.uniffi_navi_checksum_func_country_polys_ready() and 0xFFFF) != 26604) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_current_speed_kmh() and 0xFFFF) != 56021) {
+    if ((lib.uniffi_navi_checksum_func_current_speed_kmh() and 0xFFFF) != 33845) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_current_speed_limit_kmh() and 0xFFFF) != 24868) {
+    if ((lib.uniffi_navi_checksum_func_current_speed_limit_kmh() and 0xFFFF) != 11878) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_datex_plugin_default_enabled() and 0xFFFF) != 49049) {
+    if ((lib.uniffi_navi_checksum_func_datex_plugin_default_enabled() and 0xFFFF) != 28198) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_datex_refresh_json() and 0xFFFF) != 15699) {
+    if ((lib.uniffi_navi_checksum_func_datex_refresh_json() and 0xFFFF) != 44416) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_datex_server_poll_secs() and 0xFFFF) != 62995) {
+    if ((lib.uniffi_navi_checksum_func_datex_server_poll_secs() and 0xFFFF) != 31879) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_datex_settings_default_host() and 0xFFFF) != 6936) {
+    if ((lib.uniffi_navi_checksum_func_datex_settings_default_host() and 0xFFFF) != 52407) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_datex_settings_default_port() and 0xFFFF) != 45965) {
+    if ((lib.uniffi_navi_checksum_func_datex_settings_default_port() and 0xFFFF) != 19083) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_datex_wifi_only_default() and 0xFFFF) != 17525) {
+    if ((lib.uniffi_navi_checksum_func_datex_wifi_only_default() and 0xFFFF) != 30045) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_decide_region_acquisition() and 0xFFFF) != 26830) {
+    if ((lib.uniffi_navi_checksum_func_decide_region_acquisition() and 0xFFFF) != 48546) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_default_pack_server_base_url() and 0xFFFF) != 40557) {
+    if ((lib.uniffi_navi_checksum_func_default_pack_server_base_url() and 0xFFFF) != 25217) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_delete_saved_place() and 0xFFFF) != 28927) {
+    if ((lib.uniffi_navi_checksum_func_delete_saved_place() and 0xFFFF) != 41866) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_delete_saved_route() and 0xFFFF) != 43494) {
+    if ((lib.uniffi_navi_checksum_func_delete_saved_route() and 0xFFFF) != 56386) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_detected_parallelism() and 0xFFFF) != 51719) {
+    if ((lib.uniffi_navi_checksum_func_detected_parallelism() and 0xFFFF) != 10227) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_discover_pack_catalog() and 0xFFFF) != 26285) {
+    if ((lib.uniffi_navi_checksum_func_discover_pack_catalog() and 0xFFFF) != 41527) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_display_range_max_km() and 0xFFFF) != 23388) {
+    if ((lib.uniffi_navi_checksum_func_display_range_max_km() and 0xFFFF) != 14135) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_display_range_min_km() and 0xFFFF) != 29407) {
+    if ((lib.uniffi_navi_checksum_func_display_range_min_km() and 0xFFFF) != 20735) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_download_progress_clear() and 0xFFFF) != 58744) {
+    if ((lib.uniffi_navi_checksum_func_download_progress_clear() and 0xFFFF) != 40095) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_download_progress_snapshot() and 0xFFFF) != 1383) {
+    if ((lib.uniffi_navi_checksum_func_download_progress_snapshot() and 0xFFFF) != 25753) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_eco_mode_default() and 0xFFFF) != 40739) {
+    if ((lib.uniffi_navi_checksum_func_eco_mode_default() and 0xFFFF) != 20488) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_eco_mode_toggleable() and 0xFFFF) != 60827) {
+    if ((lib.uniffi_navi_checksum_func_eco_mode_toggleable() and 0xFFFF) != 21525) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_elevation_at() and 0xFFFF) != 35410) {
+    if ((lib.uniffi_navi_checksum_func_elevation_at() and 0xFFFF) != 17783) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_ensure_corridor_skeleton() and 0xFFFF) != 12784) {
+    if ((lib.uniffi_navi_checksum_func_ensure_corridor_skeleton() and 0xFFFF) != 62827) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_ensure_ferry_sidecar() and 0xFFFF) != 32373) {
+    if ((lib.uniffi_navi_checksum_func_ensure_ferry_sidecar() and 0xFFFF) != 56584) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_ensure_indexed_maps() and 0xFFFF) != 55582) {
+    if ((lib.uniffi_navi_checksum_func_ensure_indexed_maps() and 0xFFFF) != 26837) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_ensure_live_hazards_loaded() and 0xFFFF) != 56654) {
+    if ((lib.uniffi_navi_checksum_func_ensure_live_hazards_loaded() and 0xFFFF) != 330) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_ensure_pack_region_place_index() and 0xFFFF) != 24173) {
+    if ((lib.uniffi_navi_checksum_func_ensure_pack_region_place_index() and 0xFFFF) != 21957) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_ensure_place_index() and 0xFFFF) != 27043) {
+    if ((lib.uniffi_navi_checksum_func_ensure_place_index() and 0xFFFF) != 30616) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_ensure_place_index_for_pack_region() and 0xFFFF) != 44667) {
+    if ((lib.uniffi_navi_checksum_func_ensure_place_index_for_pack_region() and 0xFFFF) != 28488) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_ensure_poi_lookahead_covering() and 0xFFFF) != 9302) {
+    if ((lib.uniffi_navi_checksum_func_ensure_poi_lookahead_covering() and 0xFFFF) != 15039) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_ensure_poi_lookahead_loaded() and 0xFFFF) != 16850) {
+    if ((lib.uniffi_navi_checksum_func_ensure_poi_lookahead_loaded() and 0xFFFF) != 18035) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_export_saved_route_gpx() and 0xFFFF) != 43605) {
+    if ((lib.uniffi_navi_checksum_func_export_saved_route_gpx() and 0xFFFF) != 60713) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_ferry_sidecar_is_ready() and 0xFFFF) != 28118) {
+    if ((lib.uniffi_navi_checksum_func_ferry_sidecar_is_ready() and 0xFFFF) != 7213) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_ferry_sidecar_progress_snapshot() and 0xFFFF) != 35556) {
+    if ((lib.uniffi_navi_checksum_func_ferry_sidecar_progress_snapshot() and 0xFFFF) != 35339) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_ffi_linkage_smoke_test() and 0xFFFF) != 31862) {
+    if ((lib.uniffi_navi_checksum_func_ffi_linkage_smoke_test() and 0xFFFF) != 44287) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_foreground_plan_active() and 0xFFFF) != 12750) {
+    if ((lib.uniffi_navi_checksum_func_foreground_plan_active() and 0xFFFF) != 24417) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_foreground_plan_enter() and 0xFFFF) != 34158) {
+    if ((lib.uniffi_navi_checksum_func_foreground_plan_enter() and 0xFFFF) != 53291) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_foreground_plan_leave() and 0xFFFF) != 50893) {
+    if ((lib.uniffi_navi_checksum_func_foreground_plan_leave() and 0xFFFF) != 8881) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_format_approach_distance() and 0xFFFF) != 48442) {
+    if ((lib.uniffi_navi_checksum_func_format_approach_distance() and 0xFFFF) != 24847) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_format_avoid_motorways_report() and 0xFFFF) != 10908) {
+    if ((lib.uniffi_navi_checksum_func_format_avoid_motorways_report() and 0xFFFF) != 15537) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_format_current_road_label() and 0xFFFF) != 43473) {
+    if ((lib.uniffi_navi_checksum_func_format_current_road_label() and 0xFFFF) != 10256) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_format_route_avoidance_report() and 0xFFFF) != 50564) {
+    if ((lib.uniffi_navi_checksum_func_format_route_avoidance_report() and 0xFFFF) != 16829) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_geofabrik_latest_pbf_url() and 0xFFFF) != 46523) {
+    if ((lib.uniffi_navi_checksum_func_geofabrik_latest_pbf_url() and 0xFFFF) != 36387) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_geofabrik_path_for_pbf_name() and 0xFFFF) != 52329) {
+    if ((lib.uniffi_navi_checksum_func_geofabrik_path_for_pbf_name() and 0xFFFF) != 5180) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_geofabrik_updates_base_url() and 0xFFFF) != 15368) {
+    if ((lib.uniffi_navi_checksum_func_geofabrik_updates_base_url() and 0xFFFF) != 55391) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_haversine_km() and 0xFFFF) != 8906) {
+    if ((lib.uniffi_navi_checksum_func_haversine_km() and 0xFFFF) != 14182) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_highway_class_display_label() and 0xFFFF) != 62787) {
+    if ((lib.uniffi_navi_checksum_func_highway_class_display_label() and 0xFFFF) != 12152) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_indexed_maps_status() and 0xFFFF) != 12344) {
+    if ((lib.uniffi_navi_checksum_func_indexed_maps_status() and 0xFFFF) != 10255) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_init_native_logging() and 0xFFFF) != 51831) {
+    if ((lib.uniffi_navi_checksum_func_init_native_logging() and 0xFFFF) != 37086) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_last_gps_fix() and 0xFFFF) != 47746) {
+    if ((lib.uniffi_navi_checksum_func_last_gps_fix() and 0xFFFF) != 45320) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_list_saved_places() and 0xFFFF) != 37446) {
+    if ((lib.uniffi_navi_checksum_func_list_saved_places() and 0xFFFF) != 60129) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_list_saved_routes() and 0xFFFF) != 64764) {
+    if ((lib.uniffi_navi_checksum_func_list_saved_routes() and 0xFFFF) != 14978) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_live_hazard_cone_children_warning_json() and 0xFFFF) != 25032) {
+    if ((lib.uniffi_navi_checksum_func_live_hazard_cone_children_warning_json() and 0xFFFF) != 62900) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_live_hazard_cone_m() and 0xFFFF) != 32760) {
+    if ((lib.uniffi_navi_checksum_func_live_hazard_cone_m() and 0xFFFF) != 31778) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_live_hazard_cone_road_sign_warning_json() and 0xFFFF) != 53366) {
+    if ((lib.uniffi_navi_checksum_func_live_hazard_cone_road_sign_warning_json() and 0xFFFF) != 12325) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_live_hazard_cone_speed_camera_warning_json() and 0xFFFF) != 57540) {
+    if ((lib.uniffi_navi_checksum_func_live_hazard_cone_speed_camera_warning_json() and 0xFFFF) != 53522) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_live_hazards_children_json() and 0xFFFF) != 26348) {
+    if ((lib.uniffi_navi_checksum_func_live_hazards_children_json() and 0xFFFF) != 44769) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_live_hazards_ingest_from_json() and 0xFFFF) != 46082) {
+    if ((lib.uniffi_navi_checksum_func_live_hazards_ingest_from_json() and 0xFFFF) != 7216) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_live_hazards_road_signs_json() and 0xFFFF) != 1262) {
+    if ((lib.uniffi_navi_checksum_func_live_hazards_road_signs_json() and 0xFFFF) != 35735) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_live_hazards_speed_cameras_json() and 0xFFFF) != 37300) {
+    if ((lib.uniffi_navi_checksum_func_live_hazards_speed_cameras_json() and 0xFFFF) != 724) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_live_speed_limit_cone_json() and 0xFFFF) != 60314) {
+    if ((lib.uniffi_navi_checksum_func_live_speed_limit_cone_json() and 0xFFFF) != 45269) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_load_avoid_ferries() and 0xFFFF) != 49923) {
+    if ((lib.uniffi_navi_checksum_func_load_avoid_ferries() and 0xFFFF) != 38707) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_load_bike_capability() and 0xFFFF) != 47185) {
+    if ((lib.uniffi_navi_checksum_func_load_bike_capability() and 0xFFFF) != 37640) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_load_car_rest_settings() and 0xFFFF) != 36356) {
+    if ((lib.uniffi_navi_checksum_func_load_car_rest_settings() and 0xFFFF) != 56847) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_load_ebike_config() and 0xFFFF) != 47717) {
+    if ((lib.uniffi_navi_checksum_func_load_ebike_config() and 0xFFFF) != 59090) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_load_ev_car_config() and 0xFFFF) != 31952) {
+    if ((lib.uniffi_navi_checksum_func_load_ev_car_config() and 0xFFFF) != 21458) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_load_fuel_config() and 0xFFFF) != 35221) {
+    if ((lib.uniffi_navi_checksum_func_load_fuel_config() and 0xFFFF) != 22480) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_load_network_hut_member() and 0xFFFF) != 15727) {
+    if ((lib.uniffi_navi_checksum_func_load_network_hut_member() and 0xFFFF) != 57035) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_load_prefer_official_networks() and 0xFFFF) != 34729) {
+    if ((lib.uniffi_navi_checksum_func_load_prefer_official_networks() and 0xFFFF) != 63887) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_load_prefer_pilgrim_routes() and 0xFFFF) != 39819) {
+    if ((lib.uniffi_navi_checksum_func_load_prefer_pilgrim_routes() and 0xFFFF) != 2365) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_load_profile_poi_radii() and 0xFFFF) != 27203) {
+    if ((lib.uniffi_navi_checksum_func_load_profile_poi_radii() and 0xFFFF) != 53554) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_load_road_signs_json() and 0xFFFF) != 53886) {
+    if ((lib.uniffi_navi_checksum_func_load_road_signs_json() and 0xFFFF) != 8610) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_load_school_pois_json() and 0xFFFF) != 51911) {
+    if ((lib.uniffi_navi_checksum_func_load_school_pois_json() and 0xFFFF) != 36340) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_load_speed_bumps_json() and 0xFFFF) != 52451) {
+    if ((lib.uniffi_navi_checksum_func_load_speed_bumps_json() and 0xFFFF) != 60198) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_load_speed_cameras_json() and 0xFFFF) != 59061) {
+    if ((lib.uniffi_navi_checksum_func_load_speed_cameras_json() and 0xFFFF) != 39001) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_load_surface_routing_mode() and 0xFFFF) != 56559) {
+    if ((lib.uniffi_navi_checksum_func_load_surface_routing_mode() and 0xFFFF) != 61061) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_load_truck_rest_settings() and 0xFFFF) != 10520) {
+    if ((lib.uniffi_navi_checksum_func_load_truck_rest_settings() and 0xFFFF) != 18781) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_load_use_networked_cabins() and 0xFFFF) != 28922) {
+    if ((lib.uniffi_navi_checksum_func_load_use_networked_cabins() and 0xFFFF) != 59005) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_load_use_unlocked_cabins() and 0xFFFF) != 34857) {
+    if ((lib.uniffi_navi_checksum_func_load_use_unlocked_cabins() and 0xFFFF) != 57994) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_load_vehicle_limits() and 0xFFFF) != 18436) {
+    if ((lib.uniffi_navi_checksum_func_load_vehicle_limits() and 0xFFFF) != 33400) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_localize_route_streets_from_pmtiles() and 0xFFFF) != 30830) {
+    if ((lib.uniffi_navi_checksum_func_localize_route_streets_from_pmtiles() and 0xFFFF) != 44011) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_long_trip_ordered_regions_json() and 0xFFFF) != 26158) {
+    if ((lib.uniffi_navi_checksum_func_long_trip_ordered_regions_json() and 0xFFFF) != 44397) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_long_trip_ors_default_base_url() and 0xFFFF) != 48809) {
+    if ((lib.uniffi_navi_checksum_func_long_trip_ors_default_base_url() and 0xFFFF) != 50618) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_long_trip_ors_disclosure() and 0xFFFF) != 54585) {
+    if ((lib.uniffi_navi_checksum_func_long_trip_ors_disclosure() and 0xFFFF) != 44911) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_long_trip_ors_request_body_json() and 0xFFFF) != 536) {
+    if ((lib.uniffi_navi_checksum_func_long_trip_ors_request_body_json() and 0xFFFF) != 7495) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_named_buildings_in_bbox() and 0xFFFF) != 18757) {
+    if ((lib.uniffi_navi_checksum_func_named_buildings_in_bbox() and 0xFFFF) != 35379) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_nearby_places() and 0xFFFF) != 60451) {
+    if ((lib.uniffi_navi_checksum_func_nearby_places() and 0xFFFF) != 12867) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_nearest_road_sign_warning_json() and 0xFFFF) != 26222) {
+    if ((lib.uniffi_navi_checksum_func_nearest_road_sign_warning_json() and 0xFFFF) != 6089) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_nearest_school_proximity_warning_json() and 0xFFFF) != 21325) {
+    if ((lib.uniffi_navi_checksum_func_nearest_school_proximity_warning_json() and 0xFFFF) != 2055) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_nearest_speed_camera_warning_json() and 0xFFFF) != 46076) {
+    if ((lib.uniffi_navi_checksum_func_nearest_speed_camera_warning_json() and 0xFFFF) != 33483) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_offset_lat_lon_m() and 0xFFFF) != 15863) {
+    if ((lib.uniffi_navi_checksum_func_offset_lat_lon_m() and 0xFFFF) != 16422) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_osm_update_staleness_days() and 0xFFFF) != 46757) {
+    if ((lib.uniffi_navi_checksum_func_osm_update_staleness_days() and 0xFFFF) != 2348) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_osm_weekly_reminder_due() and 0xFFFF) != 14128) {
+    if ((lib.uniffi_navi_checksum_func_osm_weekly_reminder_due() and 0xFFFF) != 8621) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_overspeed_delta_kmh() and 0xFFFF) != 61926) {
+    if ((lib.uniffi_navi_checksum_func_overspeed_delta_kmh() and 0xFFFF) != 51114) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_pack_path_covered_by_ready_ids() and 0xFFFF) != 30491) {
+    if ((lib.uniffi_navi_checksum_func_pack_path_covered_by_ready_ids() and 0xFFFF) != 36208) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_place_index_build_lock_acquire() and 0xFFFF) != 15522) {
+    if ((lib.uniffi_navi_checksum_func_place_index_build_lock_acquire() and 0xFFFF) != 61350) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_place_index_build_lock_release() and 0xFFFF) != 40226) {
+    if ((lib.uniffi_navi_checksum_func_place_index_build_lock_release() and 0xFFFF) != 60244) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_place_index_checkpoint_truncate() and 0xFFFF) != 38992) {
+    if ((lib.uniffi_navi_checksum_func_place_index_checkpoint_truncate() and 0xFFFF) != 43999) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_place_index_has_entries() and 0xFFFF) != 5969) {
+    if ((lib.uniffi_navi_checksum_func_place_index_has_entries() and 0xFFFF) != 64939) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_place_index_mark_incomplete_after_wal_quarantine() and 0xFFFF) != 43083) {
+    if ((lib.uniffi_navi_checksum_func_place_index_mark_incomplete_after_wal_quarantine() and 0xFFFF) != 45890) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_place_index_query_readonly() and 0xFFFF) != 46009) {
+    if ((lib.uniffi_navi_checksum_func_place_index_query_readonly() and 0xFFFF) != 45281) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_place_index_recover_wal() and 0xFFFF) != 33112) {
+    if ((lib.uniffi_navi_checksum_func_place_index_recover_wal() and 0xFFFF) != 24978) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_place_index_source_sha256() and 0xFFFF) != 14354) {
+    if ((lib.uniffi_navi_checksum_func_place_index_source_sha256() and 0xFFFF) != 11646) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_place_index_take_wal_quarantine_rebuild_regions() and 0xFFFF) != 17218) {
+    if ((lib.uniffi_navi_checksum_func_place_index_take_wal_quarantine_rebuild_regions() and 0xFFFF) != 62777) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_place_index_vacuum_into() and 0xFFFF) != 61164) {
+    if ((lib.uniffi_navi_checksum_func_place_index_vacuum_into() and 0xFFFF) != 51356) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_plan_car_route() and 0xFFFF) != 25656) {
+    if ((lib.uniffi_navi_checksum_func_plan_car_route() and 0xFFFF) != 33306) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_plan_car_route_at() and 0xFFFF) != 44788) {
+    if ((lib.uniffi_navi_checksum_func_plan_car_route_at() and 0xFFFF) != 37195) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_plan_hiking_route() and 0xFFFF) != 13048) {
+    if ((lib.uniffi_navi_checksum_func_plan_hiking_route() and 0xFFFF) != 6469) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_plan_progress_clear() and 0xFFFF) != 42192) {
+    if ((lib.uniffi_navi_checksum_func_plan_progress_clear() and 0xFFFF) != 62084) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_plan_progress_snapshot() and 0xFFFF) != 54467) {
+    if ((lib.uniffi_navi_checksum_func_plan_progress_snapshot() and 0xFFFF) != 62550) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_pmtiles_cancel_job() and 0xFFFF) != 3954) {
+    if ((lib.uniffi_navi_checksum_func_pmtiles_cancel_job() and 0xFFFF) != 40656) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_pmtiles_default_base_url() and 0xFFFF) != 42907) {
+    if ((lib.uniffi_navi_checksum_func_pmtiles_default_base_url() and 0xFFFF) != 65196) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_pmtiles_delete_job() and 0xFFFF) != 43526) {
+    if ((lib.uniffi_navi_checksum_func_pmtiles_delete_job() and 0xFFFF) != 23096) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_pmtiles_fallback_planet_url() and 0xFFFF) != 56451) {
+    if ((lib.uniffi_navi_checksum_func_pmtiles_fallback_planet_url() and 0xFFFF) != 10320) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_pmtiles_get_job() and 0xFFFF) != 63649) {
+    if ((lib.uniffi_navi_checksum_func_pmtiles_get_job() and 0xFFFF) != 36302) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_pmtiles_get_tile() and 0xFFFF) != 3123) {
+    if ((lib.uniffi_navi_checksum_func_pmtiles_get_tile() and 0xFFFF) != 22752) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_pmtiles_list_covering() and 0xFFFF) != 50047) {
+    if ((lib.uniffi_navi_checksum_func_pmtiles_list_covering() and 0xFFFF) != 36155) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_pmtiles_list_jobs() and 0xFFFF) != 47700) {
+    if ((lib.uniffi_navi_checksum_func_pmtiles_list_jobs() and 0xFFFF) != 53141) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_pmtiles_pause_job() and 0xFFFF) != 58122) {
+    if ((lib.uniffi_navi_checksum_func_pmtiles_pause_job() and 0xFFFF) != 37415) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_pmtiles_planet_url() and 0xFFFF) != 58480) {
+    if ((lib.uniffi_navi_checksum_func_pmtiles_planet_url() and 0xFFFF) != 524) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_pmtiles_queue_dem_region() and 0xFFFF) != 64999) {
+    if ((lib.uniffi_navi_checksum_func_pmtiles_queue_dem_region() and 0xFFFF) != 5084) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_pmtiles_queue_region() and 0xFFFF) != 49048) {
+    if ((lib.uniffi_navi_checksum_func_pmtiles_queue_region() and 0xFFFF) != 2879) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_pmtiles_queue_world_overview() and 0xFFFF) != 12504) {
+    if ((lib.uniffi_navi_checksum_func_pmtiles_queue_world_overview() and 0xFFFF) != 54107) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_pmtiles_recheck_rejected() and 0xFFFF) != 53510) {
+    if ((lib.uniffi_navi_checksum_func_pmtiles_recheck_rejected() and 0xFFFF) != 23973) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_pmtiles_region_bbox() and 0xFFFF) != 27835) {
+    if ((lib.uniffi_navi_checksum_func_pmtiles_region_bbox() and 0xFFFF) != 57867) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_pmtiles_region_key() and 0xFFFF) != 56026) {
+    if ((lib.uniffi_navi_checksum_func_pmtiles_region_key() and 0xFFFF) != 5032) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_pmtiles_resume_job() and 0xFFFF) != 59761) {
+    if ((lib.uniffi_navi_checksum_func_pmtiles_resume_job() and 0xFFFF) != 36235) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_pmtiles_run_job() and 0xFFFF) != 25743) {
+    if ((lib.uniffi_navi_checksum_func_pmtiles_run_job() and 0xFFFF) != 33882) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_poi_lookahead_cone_half_width_deg() and 0xFFFF) != 6784) {
+    if ((lib.uniffi_navi_checksum_func_poi_lookahead_cone_half_width_deg() and 0xFFFF) != 9572) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_poi_lookahead_cone_m() and 0xFFFF) != 31110) {
+    if ((lib.uniffi_navi_checksum_func_poi_lookahead_cone_m() and 0xFFFF) != 14389) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_poi_lookahead_default_enabled() and 0xFFFF) != 58654) {
+    if ((lib.uniffi_navi_checksum_func_poi_lookahead_default_enabled() and 0xFFFF) != 40184) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_poi_lookahead_ingest_from_json() and 0xFFFF) != 4089) {
+    if ((lib.uniffi_navi_checksum_func_poi_lookahead_ingest_from_json() and 0xFFFF) != 60897) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_poi_lookahead_query_json() and 0xFFFF) != 44641) {
+    if ((lib.uniffi_navi_checksum_func_poi_lookahead_query_json() and 0xFFFF) != 2959) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_poi_lookahead_strict_hours_unknown_default() and 0xFFFF) != 15523) {
+    if ((lib.uniffi_navi_checksum_func_poi_lookahead_strict_hours_unknown_default() and 0xFFFF) != 7139) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_provision_region_data() and 0xFFFF) != 50887) {
+    if ((lib.uniffi_navi_checksum_func_provision_region_data() and 0xFFFF) != 37947) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_rasterize_icon_check() and 0xFFFF) != 53790) {
+    if ((lib.uniffi_navi_checksum_func_rasterize_icon_check() and 0xFFFF) != 59032) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_rasterize_icon_png() and 0xFFFF) != 13164) {
+    if ((lib.uniffi_navi_checksum_func_rasterize_icon_png() and 0xFFFF) != 29345) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_rasterize_weather_icon_png() and 0xFFFF) != 25542) {
+    if ((lib.uniffi_navi_checksum_func_rasterize_weather_icon_png() and 0xFFFF) != 30886) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_regions_cover_point() and 0xFFFF) != 2894) {
+    if ((lib.uniffi_navi_checksum_func_regions_cover_point() and 0xFFFF) != 64081) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_rename_saved_place() and 0xFFFF) != 32947) {
+    if ((lib.uniffi_navi_checksum_func_rename_saved_place() and 0xFFFF) != 26023) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_request_idle_pause() and 0xFFFF) != 15188) {
+    if ((lib.uniffi_navi_checksum_func_request_idle_pause() and 0xFFFF) != 27470) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_resolve_speed_limit_kmh() and 0xFFFF) != 57610) {
+    if ((lib.uniffi_navi_checksum_func_resolve_speed_limit_kmh() and 0xFFFF) != 28935) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_road_label_near() and 0xFFFF) != 10882) {
+    if ((lib.uniffi_navi_checksum_func_road_label_near() and 0xFFFF) != 63455) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_road_near_info() and 0xFFFF) != 12443) {
+    if ((lib.uniffi_navi_checksum_func_road_near_info() and 0xFFFF) != 19188) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_road_sign_jurisdiction_allows() and 0xFFFF) != 55262) {
+    if ((lib.uniffi_navi_checksum_func_road_sign_jurisdiction_allows() and 0xFFFF) != 55966) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_route_plan_timing_enabled() and 0xFFFF) != 26056) {
+    if ((lib.uniffi_navi_checksum_func_route_plan_timing_enabled() and 0xFFFF) != 5170) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_route_to_gpx() and 0xFFFF) != 36278) {
+    if ((lib.uniffi_navi_checksum_func_route_to_gpx() and 0xFFFF) != 9252) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_routing_worker_count() and 0xFFFF) != 62081) {
+    if ((lib.uniffi_navi_checksum_func_routing_worker_count() and 0xFFFF) != 31909) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_run_car_corridor_pipeline() and 0xFFFF) != 53235) {
+    if ((lib.uniffi_navi_checksum_func_run_car_corridor_pipeline() and 0xFFFF) != 1120) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_run_car_corridor_smoke_test() and 0xFFFF) != 24362) {
+    if ((lib.uniffi_navi_checksum_func_run_car_corridor_smoke_test() and 0xFFFF) != 45240) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_save_avoid_ferries() and 0xFFFF) != 50485) {
+    if ((lib.uniffi_navi_checksum_func_save_avoid_ferries() and 0xFFFF) != 8405) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_save_bike_capability() and 0xFFFF) != 29872) {
+    if ((lib.uniffi_navi_checksum_func_save_bike_capability() and 0xFFFF) != 63962) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_save_car_rest_settings() and 0xFFFF) != 29111) {
+    if ((lib.uniffi_navi_checksum_func_save_car_rest_settings() and 0xFFFF) != 34936) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_save_ebike_config() and 0xFFFF) != 43233) {
+    if ((lib.uniffi_navi_checksum_func_save_ebike_config() and 0xFFFF) != 57805) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_save_ev_car_config() and 0xFFFF) != 36062) {
+    if ((lib.uniffi_navi_checksum_func_save_ev_car_config() and 0xFFFF) != 65350) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_save_fuel_config() and 0xFFFF) != 39299) {
+    if ((lib.uniffi_navi_checksum_func_save_fuel_config() and 0xFFFF) != 5846) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_save_named_place() and 0xFFFF) != 41527) {
+    if ((lib.uniffi_navi_checksum_func_save_named_place() and 0xFFFF) != 17950) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_save_named_route() and 0xFFFF) != 2667) {
+    if ((lib.uniffi_navi_checksum_func_save_named_route() and 0xFFFF) != 15718) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_save_network_hut_member() and 0xFFFF) != 25481) {
+    if ((lib.uniffi_navi_checksum_func_save_network_hut_member() and 0xFFFF) != 20019) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_save_prefer_official_networks() and 0xFFFF) != 64983) {
+    if ((lib.uniffi_navi_checksum_func_save_prefer_official_networks() and 0xFFFF) != 46700) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_save_prefer_pilgrim_routes() and 0xFFFF) != 7763) {
+    if ((lib.uniffi_navi_checksum_func_save_prefer_pilgrim_routes() and 0xFFFF) != 26859) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_save_profile_poi_radii() and 0xFFFF) != 16752) {
+    if ((lib.uniffi_navi_checksum_func_save_profile_poi_radii() and 0xFFFF) != 60253) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_save_surface_routing_mode() and 0xFFFF) != 12027) {
+    if ((lib.uniffi_navi_checksum_func_save_surface_routing_mode() and 0xFFFF) != 43888) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_save_truck_rest_settings() and 0xFFFF) != 19314) {
+    if ((lib.uniffi_navi_checksum_func_save_truck_rest_settings() and 0xFFFF) != 45890) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_save_use_networked_cabins() and 0xFFFF) != 35198) {
+    if ((lib.uniffi_navi_checksum_func_save_use_networked_cabins() and 0xFFFF) != 22017) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_save_use_unlocked_cabins() and 0xFFFF) != 24217) {
+    if ((lib.uniffi_navi_checksum_func_save_use_unlocked_cabins() and 0xFFFF) != 666) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_save_vehicle_limits() and 0xFFFF) != 48043) {
+    if ((lib.uniffi_navi_checksum_func_save_vehicle_limits() and 0xFFFF) != 19379) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_schools_near_route_corridor_json() and 0xFFFF) != 1998) {
+    if ((lib.uniffi_navi_checksum_func_schools_near_route_corridor_json() and 0xFFFF) != 20326) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_search_places() and 0xFFFF) != 63913) {
+    if ((lib.uniffi_navi_checksum_func_search_places() and 0xFFFF) != 18464) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_search_places_biased() and 0xFFFF) != 15263) {
+    if ((lib.uniffi_navi_checksum_func_search_places_biased() and 0xFFFF) != 39812) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_set_accept_absurd_detour() and 0xFFFF) != 1999) {
+    if ((lib.uniffi_navi_checksum_func_set_accept_absurd_detour() and 0xFFFF) != 15708) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_set_osm_weekly_reminder() and 0xFFFF) != 15431) {
+    if ((lib.uniffi_navi_checksum_func_set_osm_weekly_reminder() and 0xFFFF) != 23892) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_set_place_search_locale() and 0xFFFF) != 53611) {
+    if ((lib.uniffi_navi_checksum_func_set_place_search_locale() and 0xFFFF) != 26698) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_set_route_plan_timing_enabled() and 0xFFFF) != 33373) {
+    if ((lib.uniffi_navi_checksum_func_set_route_plan_timing_enabled() and 0xFFFF) != 35910) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_set_test_index_phase_sleep_ms() and 0xFFFF) != 64805) {
+    if ((lib.uniffi_navi_checksum_func_set_test_index_phase_sleep_ms() and 0xFFFF) != 16735) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_set_truck_exceptional_extension_armed() and 0xFFFF) != 48179) {
+    if ((lib.uniffi_navi_checksum_func_set_truck_exceptional_extension_armed() and 0xFFFF) != 14234) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_sim_samples_json_from_lat_lon() and 0xFFFF) != 24787) {
+    if ((lib.uniffi_navi_checksum_func_sim_samples_json_from_lat_lon() and 0xFFFF) != 59115) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_speed_camera_jurisdiction_allows() and 0xFFFF) != 52127) {
+    if ((lib.uniffi_navi_checksum_func_speed_camera_jurisdiction_allows() and 0xFFFF) != 5016) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_station_timeout_max_s() and 0xFFFF) != 63800) {
+    if ((lib.uniffi_navi_checksum_func_station_timeout_max_s() and 0xFFFF) != 37342) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_suggest_geofabrik_path() and 0xFFFF) != 2457) {
+    if ((lib.uniffi_navi_checksum_func_suggest_geofabrik_path() and 0xFFFF) != 48525) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_travel_profile_locks_avoid_motorways() and 0xFFFF) != 40364) {
+    if ((lib.uniffi_navi_checksum_func_travel_profile_locks_avoid_motorways() and 0xFFFF) != 23455) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_travel_profile_locks_avoid_tunnels() and 0xFFFF) != 31223) {
+    if ((lib.uniffi_navi_checksum_func_travel_profile_locks_avoid_tunnels() and 0xFFFF) != 29032) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_travel_profile_menu_focus() and 0xFFFF) != 26638) {
+    if ((lib.uniffi_navi_checksum_func_travel_profile_menu_focus() and 0xFFFF) != 20375) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_update_gps_fix() and 0xFFFF) != 6378) {
+    if ((lib.uniffi_navi_checksum_func_update_gps_fix() and 0xFFFF) != 18781) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_warm_country_polys() and 0xFFFF) != 6689) {
+    if ((lib.uniffi_navi_checksum_func_warm_country_polys() and 0xFFFF) != 52775) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_water_pois_along_polyline() and 0xFFFF) != 64266) {
+    if ((lib.uniffi_navi_checksum_func_water_pois_along_polyline() and 0xFFFF) != 25905) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_weather_attribution_text() and 0xFFFF) != 13351) {
+    if ((lib.uniffi_navi_checksum_func_weather_attribution_text() and 0xFFFF) != 60332) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_weather_icon_relative_path() and 0xFFFF) != 38289) {
+    if ((lib.uniffi_navi_checksum_func_weather_icon_relative_path() and 0xFFFF) != 48401) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_weather_map_max_symbols() and 0xFFFF) != 48108) {
+    if ((lib.uniffi_navi_checksum_func_weather_map_icon_offset_x_px() and 0xFFFF) != 50158) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_weather_map_min_pixel_spacing() and 0xFFFF) != 22568) {
+    if ((lib.uniffi_navi_checksum_func_weather_map_icon_offset_y_px() and 0xFFFF) != 64604) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_weather_map_place_kind() and 0xFFFF) != 41611) {
+    if ((lib.uniffi_navi_checksum_func_weather_map_max_symbols() and 0xFFFF) != 23115) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_weather_map_symbols_default_enabled() and 0xFFFF) != 28265) {
+    if ((lib.uniffi_navi_checksum_func_weather_map_min_pixel_spacing() and 0xFFFF) != 31262) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_weather_map_symbols_json() and 0xFFFF) != 62527) {
+    if ((lib.uniffi_navi_checksum_func_weather_map_place_kind() and 0xFFFF) != 8456) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_weather_map_zoom_max() and 0xFFFF) != 10522) {
+    if ((lib.uniffi_navi_checksum_func_weather_map_place_kinds() and 0xFFFF) != 17724) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_weather_plugin_default_enabled() and 0xFFFF) != 36534) {
+    if ((lib.uniffi_navi_checksum_func_weather_map_symbols_default_enabled() and 0xFFFF) != 50842) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_weather_read_json() and 0xFFFF) != 39462) {
+    if ((lib.uniffi_navi_checksum_func_weather_map_symbols_json() and 0xFFFF) != 25653) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_weather_refresh_json() and 0xFFFF) != 44672) {
+    if ((lib.uniffi_navi_checksum_func_weather_map_zoom_max() and 0xFFFF) != 17250) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_camping_plugin_camp_here_tonight() and 0xFFFF) != 57967) {
+    if ((lib.uniffi_navi_checksum_func_weather_plugin_default_enabled() and 0xFFFF) != 41397) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_camping_plugin_capability_sources_json() and 0xFFFF) != 44778) {
+    if ((lib.uniffi_navi_checksum_func_weather_read_json() and 0xFFFF) != 45015) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_camping_plugin_clear_clock_override() and 0xFFFF) != 48969) {
+    if ((lib.uniffi_navi_checksum_func_weather_refresh_json() and 0xFFFF) != 32120) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_camping_plugin_configure() and 0xFFFF) != 65097) {
+    if ((lib.uniffi_navi_checksum_func_camping_plugin_camp_here_tonight() and 0xFFFF) != 43684) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_camping_plugin_evaluation_backend() and 0xFFFF) != 36555) {
+    if ((lib.uniffi_navi_checksum_func_camping_plugin_capability_sources_json() and 0xFFFF) != 35146) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_camping_plugin_install_guest() and 0xFFFF) != 19565) {
+    if ((lib.uniffi_navi_checksum_func_camping_plugin_clear_clock_override() and 0xFFFF) != 38649) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_camping_plugin_is_enabled() and 0xFFFF) != 41845) {
+    if ((lib.uniffi_navi_checksum_func_camping_plugin_configure() and 0xFFFF) != 55281) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_camping_plugin_peek_clock() and 0xFFFF) != 42319) {
+    if ((lib.uniffi_navi_checksum_func_camping_plugin_evaluation_backend() and 0xFFFF) != 11540) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_camping_plugin_run_isolation_guest() and 0xFFFF) != 29556) {
+    if ((lib.uniffi_navi_checksum_func_camping_plugin_install_guest() and 0xFFFF) != 37236) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_camping_plugin_run_suggest() and 0xFFFF) != 44153) {
+    if ((lib.uniffi_navi_checksum_func_camping_plugin_is_enabled() and 0xFFFF) != 7628) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_camping_plugin_session_disabled_reason() and 0xFFFF) != 15225) {
+    if ((lib.uniffi_navi_checksum_func_camping_plugin_peek_clock() and 0xFFFF) != 57608) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_camping_plugin_set_clock_ymd() and 0xFFFF) != 15493) {
+    if ((lib.uniffi_navi_checksum_func_camping_plugin_run_isolation_guest() and 0xFFFF) != 55102) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_camping_plugin_set_enabled() and 0xFFFF) != 4893) {
+    if ((lib.uniffi_navi_checksum_func_camping_plugin_run_suggest() and 0xFFFF) != 30758) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_camping_plugin_set_nav_context() and 0xFFFF) != 26649) {
+    if ((lib.uniffi_navi_checksum_func_camping_plugin_session_disabled_reason() and 0xFFFF) != 21377) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_camping_plugin_set_pack_dirs() and 0xFFFF) != 40747) {
+    if ((lib.uniffi_navi_checksum_func_camping_plugin_set_clock_ymd() and 0xFFFF) != 51935) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_camping_plugin_set_residency_country() and 0xFFFF) != 64366) {
+    if ((lib.uniffi_navi_checksum_func_camping_plugin_set_enabled() and 0xFFFF) != 56811) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_camping_plugin_set_timezone() and 0xFFFF) != 56396) {
+    if ((lib.uniffi_navi_checksum_func_camping_plugin_set_nav_context() and 0xFFFF) != 28687) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_camping_plugin_suggest_along_route() and 0xFFFF) != 55349) {
+    if ((lib.uniffi_navi_checksum_func_camping_plugin_set_pack_dirs() and 0xFFFF) != 49329) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_camping_plugin_undo_camp_here_tonight() and 0xFFFF) != 24878) {
+    if ((lib.uniffi_navi_checksum_func_camping_plugin_set_residency_country() and 0xFFFF) != 39633) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_cat_plugin_benshi_gate_product() and 0xFFFF) != 2425) {
+    if ((lib.uniffi_navi_checksum_func_camping_plugin_set_timezone() and 0xFFFF) != 16956) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_cat_plugin_benshi_vr_n76_product_ids() and 0xFFFF) != 63833) {
+    if ((lib.uniffi_navi_checksum_func_camping_plugin_suggest_along_route() and 0xFFFF) != 12372) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_cat_plugin_configure() and 0xFFFF) != 24407) {
+    if ((lib.uniffi_navi_checksum_func_camping_plugin_undo_camp_here_tonight() and 0xFFFF) != 52044) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_cat_plugin_connect_benshi() and 0xFFFF) != 19865) {
+    if ((lib.uniffi_navi_checksum_func_cat_plugin_benshi_gate_product() and 0xFFFF) != 47917) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_cat_plugin_connect_benshi_lab() and 0xFFFF) != 25098) {
+    if ((lib.uniffi_navi_checksum_func_cat_plugin_benshi_vr_n76_product_ids() and 0xFFFF) != 5927) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_cat_plugin_connect_ffi() and 0xFFFF) != 34348) {
+    if ((lib.uniffi_navi_checksum_func_cat_plugin_configure() and 0xFFFF) != 58050) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_cat_plugin_connect_tcp() and 0xFFFF) != 56713) {
+    if ((lib.uniffi_navi_checksum_func_cat_plugin_connect_benshi() and 0xFFFF) != 13119) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_cat_plugin_disconnect() and 0xFFFF) != 16475) {
+    if ((lib.uniffi_navi_checksum_func_cat_plugin_connect_benshi_lab() and 0xFFFF) != 19766) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_cat_plugin_install_guest() and 0xFFFF) != 63782) {
+    if ((lib.uniffi_navi_checksum_func_cat_plugin_connect_ffi() and 0xFFFF) != 32100) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_cat_plugin_is_enabled() and 0xFFFF) != 24464) {
+    if ((lib.uniffi_navi_checksum_func_cat_plugin_connect_tcp() and 0xFFFF) != 6709) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_cat_plugin_network_follow_json() and 0xFFFF) != 10673) {
+    if ((lib.uniffi_navi_checksum_func_cat_plugin_disconnect() and 0xFFFF) != 30605) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_cat_plugin_repeater_list_ui_json() and 0xFFFF) != 55266) {
+    if ((lib.uniffi_navi_checksum_func_cat_plugin_install_guest() and 0xFFFF) != 29117) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_cat_plugin_repeater_query_json() and 0xFFFF) != 65110) {
+    if ((lib.uniffi_navi_checksum_func_cat_plugin_is_enabled() and 0xFFFF) != 25451) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_cat_plugin_set_enabled() and 0xFFFF) != 56854) {
+    if ((lib.uniffi_navi_checksum_func_cat_plugin_network_follow_json() and 0xFFFF) != 38288) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_cat_plugin_set_position() and 0xFFFF) != 22746) {
+    if ((lib.uniffi_navi_checksum_func_cat_plugin_repeater_list_ui_json() and 0xFFFF) != 10385) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_cat_plugin_set_time_scale() and 0xFFFF) != 63045) {
+    if ((lib.uniffi_navi_checksum_func_cat_plugin_repeater_query_json() and 0xFFFF) != 39113) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_cat_plugin_status_json() and 0xFFFF) != 60742) {
+    if ((lib.uniffi_navi_checksum_func_cat_plugin_set_enabled() and 0xFFFF) != 18369) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_cat_plugin_tick_guest() and 0xFFFF) != 25119) {
+    if ((lib.uniffi_navi_checksum_func_cat_plugin_set_position() and 0xFFFF) != 11924) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_cat_plugin_update_repeaters_from_server() and 0xFFFF) != 43258) {
+    if ((lib.uniffi_navi_checksum_func_cat_plugin_set_time_scale() and 0xFFFF) != 60259) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_cat_plugin_vfo_set_json() and 0xFFFF) != 6218) {
+    if ((lib.uniffi_navi_checksum_func_cat_plugin_status_json() and 0xFFFF) != 26506) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_gpx_parse_json() and 0xFFFF) != 40783) {
+    if ((lib.uniffi_navi_checksum_func_cat_plugin_tick_guest() and 0xFFFF) != 22608) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_imu_plugin_android_sensor_types() and 0xFFFF) != 62062) {
+    if ((lib.uniffi_navi_checksum_func_cat_plugin_update_repeaters_from_server() and 0xFFFF) != 23505) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_imu_plugin_calibration_instruction() and 0xFFFF) != 54179) {
+    if ((lib.uniffi_navi_checksum_func_cat_plugin_vfo_set_json() and 0xFFFF) != 35550) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_imu_plugin_configure() and 0xFFFF) != 64235) {
+    if ((lib.uniffi_navi_checksum_func_gpx_parse_json() and 0xFFFF) != 34633) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_imu_plugin_install_guest() and 0xFFFF) != 3625) {
+    if ((lib.uniffi_navi_checksum_func_imu_plugin_android_sensor_types() and 0xFFFF) != 31071) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_imu_plugin_is_enabled() and 0xFFFF) != 20389) {
+    if ((lib.uniffi_navi_checksum_func_imu_plugin_calibration_instruction() and 0xFFFF) != 6547) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_imu_plugin_registered_sensor_codes() and 0xFFFF) != 47237) {
+    if ((lib.uniffi_navi_checksum_func_imu_plugin_configure() and 0xFFFF) != 32244) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_imu_plugin_release_sensors() and 0xFFFF) != 9066) {
+    if ((lib.uniffi_navi_checksum_func_imu_plugin_install_guest() and 0xFFFF) != 55013) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_imu_plugin_request_calibrate() and 0xFFFF) != 33471) {
+    if ((lib.uniffi_navi_checksum_func_imu_plugin_is_enabled() and 0xFFFF) != 23725) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_imu_plugin_request_reset() and 0xFFFF) != 35324) {
+    if ((lib.uniffi_navi_checksum_func_imu_plugin_registered_sensor_codes() and 0xFFFF) != 11249) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_imu_plugin_sensor_codes() and 0xFFFF) != 58769) {
+    if ((lib.uniffi_navi_checksum_func_imu_plugin_release_sensors() and 0xFFFF) != 50427) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_imu_plugin_session_disabled_reason() and 0xFFFF) != 26765) {
+    if ((lib.uniffi_navi_checksum_func_imu_plugin_request_calibrate() and 0xFFFF) != 29632) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_imu_plugin_set_enabled() and 0xFFFF) != 53138) {
+    if ((lib.uniffi_navi_checksum_func_imu_plugin_request_reset() and 0xFFFF) != 22693) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_imu_plugin_tick() and 0xFFFF) != 13373) {
+    if ((lib.uniffi_navi_checksum_func_imu_plugin_sensor_codes() and 0xFFFF) != 19709) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_cluster_assemble_guidance_json() and 0xFFFF) != 29949) {
+    if ((lib.uniffi_navi_checksum_func_imu_plugin_session_disabled_reason() and 0xFFFF) != 30155) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_cluster_plugin_configure() and 0xFFFF) != 14328) {
+    if ((lib.uniffi_navi_checksum_func_imu_plugin_set_enabled() and 0xFFFF) != 28182) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_cluster_plugin_drain_usb_ndjson() and 0xFFFF) != 53142) {
+    if ((lib.uniffi_navi_checksum_func_imu_plugin_tick() and 0xFFFF) != 4919) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_cluster_plugin_get_endpoints() and 0xFFFF) != 57178) {
+    if ((lib.uniffi_navi_checksum_func_cluster_assemble_guidance_json() and 0xFFFF) != 41143) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_cluster_plugin_get_sink_kind() and 0xFFFF) != 44203) {
+    if ((lib.uniffi_navi_checksum_func_cluster_plugin_configure() and 0xFFFF) != 60162) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_cluster_plugin_install_guest() and 0xFFFF) != 7775) {
+    if ((lib.uniffi_navi_checksum_func_cluster_plugin_drain_usb_ndjson() and 0xFFFF) != 11593) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_cluster_plugin_is_enabled() and 0xFFFF) != 61694) {
+    if ((lib.uniffi_navi_checksum_func_cluster_plugin_get_endpoints() and 0xFFFF) != 8920) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_cluster_plugin_last_publish_json() and 0xFFFF) != 38750) {
+    if ((lib.uniffi_navi_checksum_func_cluster_plugin_get_sink_kind() and 0xFFFF) != 5259) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_cluster_plugin_set_enabled() and 0xFFFF) != 2586) {
+    if ((lib.uniffi_navi_checksum_func_cluster_plugin_install_guest() and 0xFFFF) != 39879) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_cluster_plugin_set_endpoints() and 0xFFFF) != 467) {
+    if ((lib.uniffi_navi_checksum_func_cluster_plugin_is_enabled() and 0xFFFF) != 40934) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_cluster_plugin_set_guidance_json() and 0xFFFF) != 64906) {
+    if ((lib.uniffi_navi_checksum_func_cluster_plugin_last_publish_json() and 0xFFFF) != 25628) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_cluster_plugin_set_sink_kind() and 0xFFFF) != 41496) {
+    if ((lib.uniffi_navi_checksum_func_cluster_plugin_set_enabled() and 0xFFFF) != 55174) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_cluster_plugin_tick() and 0xFFFF) != 33257) {
+    if ((lib.uniffi_navi_checksum_func_cluster_plugin_set_endpoints() and 0xFFFF) != 13343) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_comaps_category_keys() and 0xFFFF) != 58683) {
+    if ((lib.uniffi_navi_checksum_func_cluster_plugin_set_guidance_json() and 0xFFFF) != 12434) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_comaps_category_query() and 0xFFFF) != 57595) {
+    if ((lib.uniffi_navi_checksum_func_cluster_plugin_set_sink_kind() and 0xFFFF) != 14971) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_comaps_leaf_for_point() and 0xFFFF) != 47602) {
+    if ((lib.uniffi_navi_checksum_func_cluster_plugin_tick() and 0xFFFF) != 17536) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_comaps_leaves_missing_vehicle_limits() and 0xFFFF) != 22686) {
+    if ((lib.uniffi_navi_checksum_func_comaps_category_keys() and 0xFFFF) != 13667) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_comaps_native_available() and 0xFFFF) != 20822) {
+    if ((lib.uniffi_navi_checksum_func_comaps_category_query() and 0xFFFF) != 12601) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_comaps_poi_category_mappings() and 0xFFFF) != 44692) {
+    if ((lib.uniffi_navi_checksum_func_comaps_leaf_for_point() and 0xFFFF) != 37850) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_comaps_quick_category_key() and 0xFFFF) != 45753) {
+    if ((lib.uniffi_navi_checksum_func_comaps_leaves_missing_vehicle_limits() and 0xFFFF) != 12375) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_comaps_reverse_geocode() and 0xFFFF) != 53272) {
+    if ((lib.uniffi_navi_checksum_func_comaps_native_available() and 0xFFFF) != 5103) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_comaps_route_once() and 0xFFFF) != 44798) {
+    if ((lib.uniffi_navi_checksum_func_comaps_poi_category_mappings() and 0xFFFF) != 15363) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_comaps_search_cancel() and 0xFFFF) != 12561) {
+    if ((lib.uniffi_navi_checksum_func_comaps_quick_category_key() and 0xFFFF) != 23005) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_comaps_search_clear_viewport() and 0xFFFF) != 46780) {
+    if ((lib.uniffi_navi_checksum_func_comaps_reverse_geocode() and 0xFFFF) != 54576) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_comaps_search_enabled() and 0xFFFF) != 60411) {
+    if ((lib.uniffi_navi_checksum_func_comaps_route_once() and 0xFFFF) != 64108) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_comaps_search_merge() and 0xFFFF) != 51378) {
+    if ((lib.uniffi_navi_checksum_func_comaps_search_cancel() and 0xFFFF) != 12161) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_comaps_search_set_locale() and 0xFFFF) != 64780) {
+    if ((lib.uniffi_navi_checksum_func_comaps_search_clear_viewport() and 0xFFFF) != 18217) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_comaps_search_set_position() and 0xFFFF) != 15387) {
+    if ((lib.uniffi_navi_checksum_func_comaps_search_enabled() and 0xFFFF) != 1599) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_comaps_search_set_viewport() and 0xFFFF) != 42707) {
+    if ((lib.uniffi_navi_checksum_func_comaps_search_merge() and 0xFFFF) != 13782) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_comaps_search_start() and 0xFFFF) != 49058) {
+    if ((lib.uniffi_navi_checksum_func_comaps_search_set_locale() and 0xFFFF) != 31392) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_comaps_session_cancel() and 0xFFFF) != 31008) {
+    if ((lib.uniffi_navi_checksum_func_comaps_search_set_position() and 0xFFFF) != 48071) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_comaps_session_close() and 0xFFFF) != 44861) {
+    if ((lib.uniffi_navi_checksum_func_comaps_search_set_viewport() and 0xFFFF) != 37705) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_comaps_session_is_open() and 0xFFFF) != 57708) {
+    if ((lib.uniffi_navi_checksum_func_comaps_search_start() and 0xFFFF) != 7530) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_comaps_session_open() and 0xFFFF) != 54056) {
+    if ((lib.uniffi_navi_checksum_func_comaps_session_cancel() and 0xFFFF) != 23690) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_comaps_session_route() and 0xFFFF) != 10498) {
+    if ((lib.uniffi_navi_checksum_func_comaps_session_close() and 0xFFFF) != 29260) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_comaps_session_set_avoid_options() and 0xFFFF) != 7866) {
+    if ((lib.uniffi_navi_checksum_func_comaps_session_is_open() and 0xFFFF) != 49896) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_comaps_session_set_avoid_tunnels() and 0xFFFF) != 64322) {
+    if ((lib.uniffi_navi_checksum_func_comaps_session_open() and 0xFFFF) != 41223) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_comaps_session_set_bike_wetland() and 0xFFFF) != 26956) {
+    if ((lib.uniffi_navi_checksum_func_comaps_session_route() and 0xFFFF) != 14242) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_comaps_session_set_optimize() and 0xFFFF) != 28709) {
+    if ((lib.uniffi_navi_checksum_func_comaps_session_set_avoid_options() and 0xFFFF) != 7201) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_comaps_session_set_turns_locale() and 0xFFFF) != 9442) {
+    if ((lib.uniffi_navi_checksum_func_comaps_session_set_avoid_tunnels() and 0xFFFF) != 49327) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_comaps_session_set_vehicle() and 0xFFFF) != 62462) {
+    if ((lib.uniffi_navi_checksum_func_comaps_session_set_bike_wetland() and 0xFFFF) != 36842) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_comaps_session_snap_suggestion() and 0xFFFF) != 44768) {
+    if ((lib.uniffi_navi_checksum_func_comaps_session_set_optimize() and 0xFFFF) != 29987) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_comaps_set_platform_locked() and 0xFFFF) != 4557) {
+    if ((lib.uniffi_navi_checksum_func_comaps_session_set_turns_locale() and 0xFFFF) != 59327) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_mwm_production_planner_active() and 0xFFFF) != 36651) {
+    if ((lib.uniffi_navi_checksum_func_comaps_session_set_vehicle() and 0xFFFF) != 13938) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_set_mwm_production_planner_active() and 0xFFFF) != 21992) {
+    if ((lib.uniffi_navi_checksum_func_comaps_session_snap_suggestion() and 0xFFFF) != 26545) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_mwm_install_cancel() and 0xFFFF) != 16036) {
+    if ((lib.uniffi_navi_checksum_func_comaps_set_platform_locked() and 0xFFFF) != 44202) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_mwm_install_leaves() and 0xFFFF) != 63303) {
+    if ((lib.uniffi_navi_checksum_func_mwm_production_planner_active() and 0xFFFF) != 26638) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_mwm_install_progress() and 0xFFFF) != 10370) {
+    if ((lib.uniffi_navi_checksum_func_set_mwm_production_planner_active() and 0xFFFF) != 20792) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_mwm_installed() and 0xFFFF) != 65171) {
+    if ((lib.uniffi_navi_checksum_func_mwm_install_cancel() and 0xFFFF) != 25906) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_mwm_list_regions() and 0xFFFF) != 23808) {
+    if ((lib.uniffi_navi_checksum_func_mwm_install_leaves() and 0xFFFF) != 50931) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_mwm_sideload_overviews() and 0xFFFF) != 41810) {
+    if ((lib.uniffi_navi_checksum_func_mwm_install_progress() and 0xFFFF) != 1635) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_mwm_migration_discard() and 0xFFFF) != 41547) {
+    if ((lib.uniffi_navi_checksum_func_mwm_installed() and 0xFFFF) != 37896) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_mwm_migration_forget_kept() and 0xFFFF) != 49603) {
+    if ((lib.uniffi_navi_checksum_func_mwm_list_regions() and 0xFFFF) != 31175) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_mwm_migration_kept_regions() and 0xFFFF) != 64132) {
+    if ((lib.uniffi_navi_checksum_func_mwm_sideload_overviews() and 0xFFFF) != 49967) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_mwm_migration_later_until() and 0xFFFF) != 17649) {
+    if ((lib.uniffi_navi_checksum_func_mwm_migration_discard() and 0xFFFF) != 44384) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_mwm_migration_old_maps_decision() and 0xFFFF) != 6774) {
+    if ((lib.uniffi_navi_checksum_func_mwm_migration_forget_kept() and 0xFFFF) != 1070) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_mwm_migration_pause() and 0xFFFF) != 59193) {
+    if ((lib.uniffi_navi_checksum_func_mwm_migration_kept_regions() and 0xFFFF) != 54219) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_mwm_migration_plan() and 0xFFFF) != 42920) {
+    if ((lib.uniffi_navi_checksum_func_mwm_migration_later_until() and 0xFFFF) != 26880) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_mwm_migration_progress() and 0xFFFF) != 2534) {
+    if ((lib.uniffi_navi_checksum_func_mwm_migration_old_maps_decision() and 0xFFFF) != 24944) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_mwm_migration_remind_later() and 0xFFFF) != 35033) {
+    if ((lib.uniffi_navi_checksum_func_mwm_migration_pause() and 0xFFFF) != 59544) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_mwm_migration_run() and 0xFFFF) != 40221) {
+    if ((lib.uniffi_navi_checksum_func_mwm_migration_plan() and 0xFFFF) != 35536) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_mwm_migration_running() and 0xFFFF) != 13722) {
+    if ((lib.uniffi_navi_checksum_func_mwm_migration_progress() and 0xFFFF) != 17293) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_mwm_migration_set_status() and 0xFFFF) != 5991) {
+    if ((lib.uniffi_navi_checksum_func_mwm_migration_remind_later() and 0xFFFF) != 50426) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_mwm_migration_set_wifi_only() and 0xFFFF) != 38835) {
+    if ((lib.uniffi_navi_checksum_func_mwm_migration_run() and 0xFFFF) != 4235) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_mwm_migration_should_offer() and 0xFFFF) != 33453) {
+    if ((lib.uniffi_navi_checksum_func_mwm_migration_running() and 0xFFFF) != 42889) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_mwm_migration_start() and 0xFFFF) != 30563) {
+    if ((lib.uniffi_navi_checksum_func_mwm_migration_set_status() and 0xFFFF) != 53244) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_mwm_migration_state() and 0xFFFF) != 57099) {
+    if ((lib.uniffi_navi_checksum_func_mwm_migration_set_wifi_only() and 0xFFFF) != 6718) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_mwm_migration_verify() and 0xFFFF) != 51153) {
+    if ((lib.uniffi_navi_checksum_func_mwm_migration_should_offer() and 0xFFFF) != 19844) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_mwm_storage_delete_block_reason() and 0xFFFF) != 39407) {
+    if ((lib.uniffi_navi_checksum_func_mwm_migration_start() and 0xFFFF) != 19381) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_mwm_storage_delete_leaf() and 0xFFFF) != 26033) {
+    if ((lib.uniffi_navi_checksum_func_mwm_migration_state() and 0xFFFF) != 60016) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_mwm_storage_delete_old_releases() and 0xFFFF) != 63608) {
+    if ((lib.uniffi_navi_checksum_func_mwm_migration_verify() and 0xFFFF) != 20784) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_func_mwm_storage_summary() and 0xFFFF) != 1108) {
+    if ((lib.uniffi_navi_checksum_func_mwm_storage_delete_block_reason() and 0xFFFF) != 65160) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_method_ffitrackstore_all() and 0xFFFF) != 684) {
+    if ((lib.uniffi_navi_checksum_func_mwm_storage_delete_leaf() and 0xFFFF) != 60381) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_method_ffitrackstore_expire() and 0xFFFF) != 49352) {
+    if ((lib.uniffi_navi_checksum_func_mwm_storage_delete_old_releases() and 0xFFFF) != 61879) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_method_ffitrackstore_len() and 0xFFFF) != 5372) {
+    if ((lib.uniffi_navi_checksum_func_mwm_storage_summary() and 0xFFFF) != 60608) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_method_ffitrackstore_range_km() and 0xFFFF) != 38711) {
+    if ((lib.uniffi_navi_checksum_method_ffitrackstore_all() and 0xFFFF) != 56522) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_method_ffitrackstore_timeout_s() and 0xFFFF) != 57833) {
+    if ((lib.uniffi_navi_checksum_method_ffitrackstore_expire() and 0xFFFF) != 40066) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_method_ffitrackstore_upsert() and 0xFFFF) != 49001) {
+    if ((lib.uniffi_navi_checksum_method_ffitrackstore_len() and 0xFFFF) != 23590) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_method_ffitrackstore_visible() and 0xFFFF) != 63653) {
+    if ((lib.uniffi_navi_checksum_method_ffitrackstore_range_km() and 0xFFFF) != 15457) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_method_benshibytepipe_write_bytes() and 0xFFFF) != 63012) {
+    if ((lib.uniffi_navi_checksum_method_ffitrackstore_timeout_s() and 0xFFFF) != 15665) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_method_benshibytepipe_read_bytes() and 0xFFFF) != 4474) {
+    if ((lib.uniffi_navi_checksum_method_ffitrackstore_upsert() and 0xFFFF) != 14173) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_method_benshibytepipe_shutdown() and 0xFFFF) != 4938) {
+    if ((lib.uniffi_navi_checksum_method_ffitrackstore_visible() and 0xFFFF) != 17986) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_method_sensorplatform_is_sensor_available() and 0xFFFF) != 40725) {
+    if ((lib.uniffi_navi_checksum_method_benshibytepipe_write_bytes() and 0xFFFF) != 9747) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_method_sensorplatform_register_sensor() and 0xFFFF) != 55213) {
+    if ((lib.uniffi_navi_checksum_method_benshibytepipe_read_bytes() and 0xFFFF) != 32909) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_method_sensorplatform_unregister_sensor() and 0xFFFF) != 24247) {
+    if ((lib.uniffi_navi_checksum_method_benshibytepipe_shutdown() and 0xFFFF) != 21741) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_method_sensorplatform_latest_sensor_sample() and 0xFFFF) != 28221) {
+    if ((lib.uniffi_navi_checksum_method_sensorplatform_is_sensor_available() and 0xFFFF) != 54590) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_method_ffisearchlistener_on_batch() and 0xFFFF) != 17623) {
+    if ((lib.uniffi_navi_checksum_method_sensorplatform_register_sensor() and 0xFFFF) != 34478) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_navi_checksum_constructor_ffitrackstore_new() and 0xFFFF) != 16107) {
+    if ((lib.uniffi_navi_checksum_method_sensorplatform_unregister_sensor() and 0xFFFF) != 19222) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_navi_checksum_method_sensorplatform_latest_sensor_sample() and 0xFFFF) != 9736) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_navi_checksum_method_ffisearchlistener_on_batch() and 0xFFFF) != 467) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_navi_checksum_constructor_ffitrackstore_new() and 0xFFFF) != 12255) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
 }
@@ -4083,7 +4163,12 @@ open class BenshiBytePipeImpl: Disposable, AutoCloseable, BenshiBytePipe
             throw InternalException("uniffiCloneHandle() called on NoHandle object");
         }
         return uniffiRustCall() { status ->
-            UniffiLib.uniffi_navi_fn_clone_benshibytepipe(handle, status)
+            UniffiLib.uniffi_navi_fn_clone_benshibytepipe(handle, status).also {
+                // Use a reachability fence to ensure this object isn't finalized while `handle` is
+                // "in-flight" to the Rust side of things.  Otherwise, it's possible that the GC could
+                // finalize this object and free the handle before Rust can clone it.
+                java.lang.ref.Reference.reachabilityFence(this)
+            }
         }
     }
 
@@ -4468,7 +4553,12 @@ open class FfiSearchListenerImpl: Disposable, AutoCloseable, FfiSearchListener
             throw InternalException("uniffiCloneHandle() called on NoHandle object");
         }
         return uniffiRustCall() { status ->
-            UniffiLib.uniffi_navi_fn_clone_ffisearchlistener(handle, status)
+            UniffiLib.uniffi_navi_fn_clone_ffisearchlistener(handle, status).also {
+                // Use a reachability fence to ensure this object isn't finalized while `handle` is
+                // "in-flight" to the Rust side of things.  Otherwise, it's possible that the GC could
+                // finalize this object and free the handle before Rust can clone it.
+                java.lang.ref.Reference.reachabilityFence(this)
+            }
         }
     }
 
@@ -4804,7 +4894,12 @@ open class FfiTrackStore: Disposable, AutoCloseable, FfiTrackStoreInterface
             throw InternalException("uniffiCloneHandle() called on NoHandle object");
         }
         return uniffiRustCall() { status ->
-            UniffiLib.uniffi_navi_fn_clone_ffitrackstore(handle, status)
+            UniffiLib.uniffi_navi_fn_clone_ffitrackstore(handle, status).also {
+                // Use a reachability fence to ensure this object isn't finalized while `handle` is
+                // "in-flight" to the Rust side of things.  Otherwise, it's possible that the GC could
+                // finalize this object and free the handle before Rust can clone it.
+                java.lang.ref.Reference.reachabilityFence(this)
+            }
         }
     }
 
@@ -5178,7 +5273,12 @@ open class SensorPlatformImpl: Disposable, AutoCloseable, SensorPlatform
             throw InternalException("uniffiCloneHandle() called on NoHandle object");
         }
         return uniffiRustCall() { status ->
-            UniffiLib.uniffi_navi_fn_clone_sensorplatform(handle, status)
+            UniffiLib.uniffi_navi_fn_clone_sensorplatform(handle, status).also {
+                // Use a reachability fence to ensure this object isn't finalized while `handle` is
+                // "in-flight" to the Rust side of things.  Otherwise, it's possible that the GC could
+                // finalize this object and free the handle before Rust can clone it.
+                java.lang.ref.Reference.reachabilityFence(this)
+            }
         }
     }
 
@@ -12671,6 +12771,26 @@ public object FfiConverterSequenceSequenceOptionalString: FfiConverterRustBuffer
     )
     }
     
+ fun `weatherMapIconOffsetXPx`(): kotlin.Double {
+            return FfiConverterDouble.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_navi_fn_func_weather_map_icon_offset_x_px(
+    
+        _status)
+}
+    )
+    }
+    
+ fun `weatherMapIconOffsetYPx`(): kotlin.Double {
+            return FfiConverterDouble.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_navi_fn_func_weather_map_icon_offset_y_px(
+    
+        _status)
+}
+    )
+    }
+    
  fun `weatherMapMaxSymbols`(): kotlin.UInt {
             return FfiConverterUInt.lift(
     uniffiRustCall() { _status ->
@@ -12691,10 +12811,26 @@ public object FfiConverterSequenceSequenceOptionalString: FfiConverterRustBuffer
     )
     }
     
- fun `weatherMapPlaceKind`(): kotlin.String {
+
+        /**
+         * Legacy single-kind string (`place:city`). Prefer [`weather_map_place_kinds`].
+         */ fun `weatherMapPlaceKind`(): kotlin.String {
             return FfiConverterString.lift(
     uniffiRustCall() { _status ->
     UniffiLib.uniffi_navi_fn_func_weather_map_place_kind(
+    
+        _status)
+}
+    )
+    }
+    
+
+        /**
+         * Comma-separated regional weather place kinds (city,town,village,island,peak,pass).
+         */ fun `weatherMapPlaceKinds`(): kotlin.String {
+            return FfiConverterString.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_navi_fn_func_weather_map_place_kinds(
     
         _status)
 }
@@ -12716,9 +12852,9 @@ public object FfiConverterSequenceSequenceOptionalString: FfiConverterRustBuffer
     
 
         /**
-         * List `place:city` entries in a map bbox, then refresh/cache weather and declutter.
+         * List regional weather candidates in a map bbox, then refresh/cache and declutter.
          *
-         * Returns JSON: `{ "zoom":.., "visible_cities":N, "symbols":[...], "fetches":N, "reasons":[...] }`
+         * Returns JSON: `{ "zoom":.., "visible_candidates":N, "symbols":[...], "fetches":N, "reasons":[...] }`
          * No network when `weather_plugin_enabled` or `map_symbols_enabled` is false, or when
          * `app_active` is false (cache-only). Symbols are empty when zoom > MAP_WEATHER_ZOOM_MAX.
          */ fun `weatherMapSymbolsJson`(`dataDir`: kotlin.String, `indexDbPath`: kotlin.String, `minLat`: kotlin.Double, `minLon`: kotlin.Double, `maxLat`: kotlin.Double, `maxLon`: kotlin.Double, `zoom`: kotlin.Double, `weatherPluginEnabled`: kotlin.Boolean, `mapSymbolsEnabled`: kotlin.Boolean, `appActive`: kotlin.Boolean): kotlin.String {

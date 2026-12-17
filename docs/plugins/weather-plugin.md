@@ -34,7 +34,7 @@ WBGT / heat model).
 | `plugin.json` / guest `.wasm` | Scaffold present; **not linked** into product APK |
 | Host weather fetch / cache | **Implemented** (MET Norway → Open-Meteo, throttle, SQLite) |
 | HUD chip | **Implemented** — Map settings / Tools → Plugins → Weather overlay (default OFF) |
-| City map symbols | **Implemented** — Tools → Show weather symbols on map (default OFF); `place:city`, zoom ≤ 8, cap 10, 56 px spacing, nearest-to-center priority |
+| Regional map symbols | **Implemented** — Tools → Show weather symbols on map (default OFF); place-source kinds city/town/village/island/peak/`mountain_pass:yes`, zoom ≤ 12, soft cap 48, 56 px spacing, priority thinning, 40 px icon offset above markers |
 | Corridor map overlay | **Not implemented** (separate stub) |
 | Town / village map tiers | **Not implemented** |
 | `weather_read` HostApi capability | **In ABI** / SDK; product app does not load plugin-host yet |

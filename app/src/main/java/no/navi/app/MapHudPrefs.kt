@@ -91,7 +91,7 @@ object MapHudPrefs {
     const val WEATHER_PLUGIN_DEFAULT_ENABLED = false
 
     /**
-     * Independent map city-weather symbols toggle. Must remain false even when
+     * Independent regional map-weather symbols toggle. Must remain false even when
      * the main weather plugin is enabled. [MapWeatherSymbolsDefaultOffTest].
      */
     const val WEATHER_MAP_SYMBOLS_DEFAULT_ENABLED = false

@@ -332,6 +332,27 @@ pub struct NameHit {
     pub municipality: String,
     /// Geofabrik path this row was indexed under (empty for legacy rows).
     pub region_id: String,
+    /// Optional OSM `population` (settlements); None when unknown / legacy row.
+    pub population: Option<i64>,
+    /// Optional OSM `ele` in metres (peaks / passes).
+    pub ele_m: Option<f64>,
+    /// Optional OSM `prominence` in metres (peaks).
+    pub prominence_m: Option<f64>,
+}
+
+/// Classified OSM element ready for place-index insert.
+#[derive(Debug, Clone)]
+pub struct ClassifiedNamed {
+    pub osm_id: i64,
+    pub name: String,
+    pub search_doc: String,
+    pub kind: String,
+    pub names_json: String,
+    pub lat: f64,
+    pub lon: f64,
+    pub population: Option<i64>,
+    pub ele_m: Option<f64>,
+    pub prominence_m: Option<f64>,
 }
 
 fn name_hit_from_parts(
@@ -345,6 +366,36 @@ fn name_hit_from_parts(
     region_id: String,
     names_json: String,
 ) -> NameHit {
+    name_hit_from_parts_with_metrics(
+        osm_id,
+        local_name,
+        kind,
+        lat,
+        lon,
+        sub_area,
+        municipality,
+        region_id,
+        names_json,
+        None,
+        None,
+        None,
+    )
+}
+
+fn name_hit_from_parts_with_metrics(
+    osm_id: i64,
+    local_name: String,
+    kind: String,
+    lat: f64,
+    lon: f64,
+    sub_area: String,
+    municipality: String,
+    region_id: String,
+    names_json: String,
+    population: Option<i64>,
+    ele_m: Option<f64>,
+    prominence_m: Option<f64>,
+) -> NameHit {
     NameHit {
         osm_id,
         name: localized_store::display_name_for_locale(&local_name, &names_json),
@@ -354,7 +405,52 @@ fn name_hit_from_parts(
         sub_area,
         municipality,
         region_id,
+        population,
+        ele_m,
+        prominence_m,
     }
+}
+
+/// Additive weather-rank columns on `name_entries` (population / ele / prominence).
+pub fn ensure_weather_rank_columns(conn: &Connection) -> SqlResult<()> {
+    let mut cols: Vec<String> = Vec::new();
+    let mut stmt = conn.prepare("PRAGMA table_info(name_entries)")?;
+    let rows = stmt.query_map([], |row| row.get::<_, String>(1))?;
+    for r in rows {
+        cols.push(r?);
+    }
+    if cols.is_empty() {
+        return Ok(());
+    }
+    if !cols.iter().any(|c| c == "population") {
+        conn.execute("ALTER TABLE name_entries ADD COLUMN population INTEGER", [])?;
+    }
+    if !cols.iter().any(|c| c == "ele_m") {
+        conn.execute("ALTER TABLE name_entries ADD COLUMN ele_m REAL", [])?;
+    }
+    if !cols.iter().any(|c| c == "prominence_m") {
+        conn.execute("ALTER TABLE name_entries ADD COLUMN prominence_m REAL", [])?;
+    }
+    Ok(())
+}
+
+fn parse_osm_population(raw: &str) -> Option<i64> {
+    let t = raw.trim().replace([' ', ','], "");
+    if t.is_empty() {
+        return None;
+    }
+    // OSM sometimes uses "approx 1200" — take leading digits.
+    let digits: String = t.chars().take_while(|c| c.is_ascii_digit()).collect();
+    digits.parse().ok().filter(|&n| n >= 0)
+}
+
+fn parse_osm_metres(raw: &str) -> Option<f64> {
+    let t = raw.trim().replace(',', ".");
+    let digits: String = t
+        .chars()
+        .take_while(|c| c.is_ascii_digit() || *c == '.' || *c == '-')
+        .collect();
+    digits.parse().ok().filter(|v: &f64| v.is_finite())
 }
 
 /// True for Unicode combining marks (Mn/Me ranges used in NFD names).
@@ -921,6 +1017,7 @@ impl NameIndex {
             rusqlite::Error::ToSqlConversionFailure(Box::new(std::io::Error::other(e.to_string())))
         })?;
         localized_store::ensure_names_json_column(&conn)?;
+        ensure_weather_rank_columns(&conn)?;
         Self::backfill_legacy_complete(&conn)?;
         Ok(Self { conn })
     }
@@ -1032,6 +1129,7 @@ impl NameIndex {
         // Do not run ALTER before migrate on a brand-new DB (no name_entries yet).
         if user_version >= PLACE_INDEX_SCHEMA_VERSION {
             localized_store::ensure_names_json_column(&conn)?;
+            ensure_weather_rank_columns(&conn)?;
             return Ok(Self { conn });
         }
         // GROUP BY over name_entries on every open dominated reopen (~383 ms of
@@ -1047,6 +1145,7 @@ impl NameIndex {
         })?;
         // PK migrate recreates name_entries — re-apply additive columns.
         localized_store::ensure_names_json_column(&conn)?;
+        ensure_weather_rank_columns(&conn)?;
         phase_timing::end("place_index.open_db.migrate", migrate_t0);
         let backfill_t0 = phase_timing::start("place_index.open_db.backfill_legacy_complete");
         if !had_build_table {
@@ -1071,17 +1170,24 @@ impl NameIndex {
     /// cannot open/checkpoint for a non-busy reason, sidecars are quarantined so
     /// the main file opens with `mmap_size=0` and no crash.
     ///
-    /// Still applies additive `names_json` once via a short read-write open when
-    /// missing — search SELECTs that column, and pre-i18n intact indexes otherwise
-    /// fail with `no such column: names_json` on every query.
+    /// Still applies additive `names_json` / weather-rank columns once via a short
+    /// read-write open when missing — search SELECTs those columns, and pre-i18n
+    /// intact indexes otherwise fail with `no such column` on every query.
     pub fn open_readonly(path: impl AsRef<Path>) -> SqlResult<Self> {
         let path = path.as_ref();
         Self::prepare_readonly_sidecars(path)?;
-        if path.is_file() && !Self::names_json_column_present_readonly(path) {
+        let needs_names = path.is_file() && !Self::names_json_column_present_readonly(path);
+        let needs_rank = path.is_file() && !Self::weather_rank_columns_present_readonly(path);
+        if needs_names || needs_rank {
             if let Ok(w) = Connection::open(path) {
                 let _ = w.busy_timeout(Duration::from_millis(50));
                 let _ = w.execute_batch("PRAGMA mmap_size=0;");
-                let _ = localized_store::ensure_names_json_column(&w);
+                if needs_names {
+                    let _ = localized_store::ensure_names_json_column(&w);
+                }
+                if needs_rank {
+                    let _ = ensure_weather_rank_columns(&w);
+                }
             }
         }
         let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
@@ -1266,6 +1372,16 @@ impl NameIndex {
     }
 
     fn names_json_column_present_readonly(path: &Path) -> bool {
+        Self::column_present_readonly(path, "names_json")
+    }
+
+    fn weather_rank_columns_present_readonly(path: &Path) -> bool {
+        Self::column_present_readonly(path, "population")
+            && Self::column_present_readonly(path, "ele_m")
+            && Self::column_present_readonly(path, "prominence_m")
+    }
+
+    fn column_present_readonly(path: &Path, column: &str) -> bool {
         let Ok(conn) =
             Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
         else {
@@ -1278,7 +1394,7 @@ impl NameIndex {
             return false;
         };
         for r in rows.flatten() {
-            if r == "names_json" {
+            if r == column {
                 return true;
             }
         }
@@ -1332,6 +1448,7 @@ impl NameIndex {
         Self::ensure_source_sha256_column(conn)?;
         Self::ensure_index_source_column(conn)?;
         localized_store::ensure_names_json_column(conn)?;
+        ensure_weather_rank_columns(conn)?;
         Ok(())
     }
 
@@ -2023,8 +2140,7 @@ impl NameIndex {
         // that waits on foreground_plan_active (that parks the indexer).
         index_phase_tick(IndexBuildPhase::ReadSource);
         pause_index_if_plan_active(Self::build_written(&self.conn, &region_id), 0, peak_rss_mb)?;
-        // (osm_id, display_name, search_doc, kind, names_json, lat, lon)
-        let mut batch: Vec<(i64, String, String, String, String, f64, f64)> = Vec::new();
+        let mut batch: Vec<ClassifiedNamed> = Vec::new();
         const PHASES: u64 = 6;
         let interrupted = Self::build_is_interrupted(&self.conn, &region_id);
         let phase_prefix = if interrupted {
@@ -2058,7 +2174,7 @@ impl NameIndex {
         // (tourism=zoo, amenity areas, etc. are often ways, not nodes).
         crate::download::progress::set(1, Some(PHASES), &format!("{phase_prefix}scanning ways…"));
         let ways_t0 = phase_timing::start("place_index.ways");
-        let mut way_jobs: Vec<(i64, String, String, String, String, Vec<i64>)> = Vec::new();
+        let mut way_jobs: Vec<(ClassifiedNamed, Vec<i64>)> = Vec::new();
         let mut needed_nodes: std::collections::HashSet<i64> = std::collections::HashSet::new();
         let mut ways_visited = 0usize;
         let mut ways_last_hb = 0usize;
@@ -2089,7 +2205,7 @@ impl NameIndex {
                     .tags()
                     .map(|(k, v)| (k.to_string(), v.to_string()))
                     .collect();
-                let Some((_, name, search_doc, kind, names_json, _, _)) = classify_named(
+                let Some(classified) = classify_named(
                     way.id(),
                     0.0,
                     0.0,
@@ -2099,7 +2215,7 @@ impl NameIndex {
                 };
                 // Skip unnamed highway geometries — those flood the index; keep
                 // amenity/tourism/place/leisure/shop and other classified POIs.
-                if kind.starts_with("highway:") {
+                if classified.kind.starts_with("highway:") {
                     return;
                 }
                 let refs: Vec<i64> = way.refs().collect();
@@ -2109,7 +2225,7 @@ impl NameIndex {
                 for id in &refs {
                     needed_nodes.insert(*id);
                 }
-                way_jobs.push((way.id(), name, search_doc, kind, names_json, refs));
+                way_jobs.push((classified, refs));
             })?;
         }
         if ways_pause.load(std::sync::atomic::Ordering::Relaxed) {
@@ -2203,9 +2319,7 @@ impl NameIndex {
         let centroids_t0 = phase_timing::start("place_index.way_centroids");
         let mut way_hits = 0usize;
         let centroid_total = way_jobs.len();
-        for (i, (way_id, name, search_doc, kind, names_json, refs)) in
-            way_jobs.into_iter().enumerate()
-        {
+        for (i, (mut classified, refs)) in way_jobs.into_iter().enumerate() {
             let mut sum_lat = 0.0;
             let mut sum_lon = 0.0;
             let mut n = 0usize;
@@ -2219,15 +2333,9 @@ impl NameIndex {
             if n == 0 {
                 continue;
             }
-            batch.push((
-                way_id,
-                name,
-                search_doc,
-                kind,
-                names_json,
-                sum_lat / n as f64,
-                sum_lon / n as f64,
-            ));
+            classified.lat = sum_lat / n as f64;
+            classified.lon = sum_lon / n as f64;
+            batch.push(classified);
             way_hits += 1;
             if (i + 1) % PLACE_INDEX_PROGRESS_HEARTBEAT == 0 {
                 crate::download::progress::set(
@@ -2259,15 +2367,18 @@ impl NameIndex {
                 route_hits = routes.len();
                 for r in routes {
                     let search_doc = search_doc_with_fold_aliases(&r.name);
-                    batch.push((
-                        r.osm_id,
-                        r.name,
+                    batch.push(ClassifiedNamed {
+                        osm_id: r.osm_id,
+                        name: r.name,
                         search_doc,
-                        r.kind,
-                        String::new(),
-                        r.lat,
-                        r.lon,
-                    ));
+                        kind: r.kind,
+                        names_json: String::new(),
+                        lat: r.lat,
+                        lon: r.lon,
+                        population: None,
+                        ele_m: None,
+                        prominence_m: None,
+                    });
                 }
             }
             Err(e) if e.to_string().contains(PLACE_INDEX_PAUSED_PREFIX) => {
@@ -2293,8 +2404,8 @@ impl NameIndex {
         let ctx_t0 = phase_timing::start("place_index.resolve_context");
         let sub_areas = batch
             .iter()
-            .filter_map(|(osm_id, name, _search_doc, kind, _names_json, lat, lon)| {
-                place_context::sub_area_pt(*osm_id, name.clone(), kind, *lat, *lon)
+            .filter_map(|c| {
+                place_context::sub_area_pt(c.osm_id, c.name.clone(), &c.kind, c.lat, c.lon)
             })
             .collect();
         let resolver =
@@ -2349,30 +2460,35 @@ impl NameIndex {
         index_phase_tick(IndexBuildPhase::Insert);
         pause_index_if_plan_active(inserted as i64, total as i64, peak_rss_mb)?;
         let mut tx = self.conn.unchecked_transaction()?;
-        for (osm_id, name, search_doc, kind, names_json, lat, lon) in &batch {
-            if skip.contains(osm_id) {
+        for c in &batch {
+            if skip.contains(&c.osm_id) {
                 continue;
             }
-            let ctx = resolver.resolve(*osm_id, name, kind, *lat, *lon);
+            let ctx = resolver.resolve(c.osm_id, &c.name, &c.kind, c.lat, c.lon);
             tx.execute(
-                "INSERT OR REPLACE INTO name_entries(osm_id, name, kind, lat, lon, sub_area, municipality, region_id, search_doc, names_json)
-                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
+                "INSERT OR REPLACE INTO name_entries(
+                    osm_id, name, kind, lat, lon, sub_area, municipality, region_id,
+                    search_doc, names_json, population, ele_m, prominence_m)
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)",
                 params![
-                    osm_id,
-                    name,
-                    kind,
-                    lat,
-                    lon,
+                    c.osm_id,
+                    c.name,
+                    c.kind,
+                    c.lat,
+                    c.lon,
                     ctx.sub_area,
                     ctx.municipality,
                     region_id,
-                    search_doc,
-                    names_json
+                    c.search_doc,
+                    c.names_json,
+                    c.population,
+                    c.ele_m,
+                    c.prominence_m,
                 ],
             )?;
             let rowid: i64 = tx.query_row(
                 "SELECT rowid FROM name_entries WHERE region_id = ?1 AND osm_id = ?2",
-                params![region_id, osm_id],
+                params![region_id, c.osm_id],
                 |row| row.get(0),
             )?;
             let _ = tx.execute(
@@ -2381,7 +2497,7 @@ impl NameIndex {
             );
             tx.execute(
                 "INSERT INTO name_fts(rowid, search_doc, kind) VALUES (?1,?2,?3)",
-                params![rowid, search_doc, kind],
+                params![rowid, c.search_doc, c.kind],
             )?;
             inserted += 1;
             since_commit += 1;
@@ -3084,7 +3200,8 @@ impl NameIndex {
         let limit = limit.max(1);
         let mut stmt = self.conn.prepare(
             "
-            SELECT osm_id, name, kind, lat, lon, sub_area, municipality, region_id, COALESCE(names_json, '')
+            SELECT osm_id, name, kind, lat, lon, sub_area, municipality, region_id,
+                   COALESCE(names_json, ''), population, ele_m, prominence_m
             FROM name_entries
             WHERE kind = ?1
               AND lat BETWEEN ?2 AND ?3
@@ -3096,7 +3213,7 @@ impl NameIndex {
         let rows = stmt.query_map(
             params![kind, min_lat, max_lat, min_lon, max_lon, limit as i64],
             |row| {
-                Ok(name_hit_from_parts(
+                Ok(name_hit_from_parts_with_metrics(
                     row.get(0)?,
                     row.get(1)?,
                     row.get(2)?,
@@ -3106,9 +3223,81 @@ impl NameIndex {
                     row.get(6)?,
                     row.get(7)?,
                     row.get::<_, String>(8).unwrap_or_default(),
+                    row.get::<_, Option<i64>>(9)?,
+                    row.get::<_, Option<f64>>(10)?,
+                    row.get::<_, Option<f64>>(11)?,
                 ))
             },
         )?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    /// Regional weather-symbol candidates for kinds in `kinds` within a bbox.
+    pub fn weather_candidates_in_bbox(
+        &self,
+        kinds: &[&str],
+        min_lat: f64,
+        min_lon: f64,
+        max_lat: f64,
+        max_lon: f64,
+        limit: usize,
+    ) -> SqlResult<Vec<NameHit>> {
+        if kinds.is_empty() {
+            return Ok(Vec::new());
+        }
+        let limit = limit.max(1);
+        let placeholders = (1..=kinds.len())
+            .map(|i| format!("?{i}"))
+            .collect::<Vec<_>>()
+            .join(",");
+        let kind_n = kinds.len();
+        let sql = format!(
+            "
+            SELECT osm_id, name, kind, lat, lon, sub_area, municipality, region_id,
+                   COALESCE(names_json, ''), population, ele_m, prominence_m
+            FROM name_entries
+            WHERE kind IN ({placeholders})
+              AND lat BETWEEN ?{a} AND ?{b}
+              AND lon BETWEEN ?{c} AND ?{d}
+            ORDER BY name
+            LIMIT ?{e}
+            ",
+            a = kind_n + 1,
+            b = kind_n + 2,
+            c = kind_n + 3,
+            d = kind_n + 4,
+            e = kind_n + 5,
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let mut vals: Vec<rusqlite::types::Value> = kinds
+            .iter()
+            .map(|k| rusqlite::types::Value::Text((*k).to_string()))
+            .collect();
+        vals.push(rusqlite::types::Value::Real(min_lat));
+        vals.push(rusqlite::types::Value::Real(max_lat));
+        vals.push(rusqlite::types::Value::Real(min_lon));
+        vals.push(rusqlite::types::Value::Real(max_lon));
+        vals.push(rusqlite::types::Value::Integer(limit as i64));
+        let rows = stmt.query_map(rusqlite::params_from_iter(vals), |row| {
+            Ok(name_hit_from_parts_with_metrics(
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get(4)?,
+                row.get(5)?,
+                row.get(6)?,
+                row.get(7)?,
+                row.get::<_, String>(8).unwrap_or_default(),
+                row.get::<_, Option<i64>>(9)?,
+                row.get::<_, Option<f64>>(10)?,
+                row.get::<_, Option<f64>>(11)?,
+            ))
+        })?;
         let mut out = Vec::new();
         for r in rows {
             out.push(r?);
@@ -3157,16 +3346,16 @@ fn place_search_doc(
 
 /// Classify a tagged OSM element for the place index.
 ///
-/// Returns `(osm_id, display_name, search_doc, kind, names_json, lat, lon)`.
 /// Display prefers `name`, then `loc_name`, then the first `alt_name` part,
 /// then address tags. FTS matches against `search_doc` (primary + alts +
 /// localized names). `names_json` holds `name:*` / `int_name` for locale pick.
+/// `mountain_pass=yes` forces kind `mountain_pass:yes` (weather + search).
 fn classify_named<'a>(
     osm_id: i64,
     lat: f64,
     lon: f64,
     tags: impl Iterator<Item = (&'a str, &'a str)>,
-) -> Option<(i64, String, String, String, String, f64, f64)> {
+) -> Option<ClassifiedNamed> {
     let mut name = None;
     let mut alt_name = None;
     let mut loc_name = None;
@@ -3174,6 +3363,10 @@ fn classify_named<'a>(
     let mut addr_housenumber = None;
     let mut kind = "named".to_string();
     let mut is_building = false;
+    let mut mountain_pass = false;
+    let mut population = None;
+    let mut ele_m = None;
+    let mut prominence_m = None;
     let mut loc_tags: Vec<(&str, &str)> = Vec::new();
     for (k, v) in tags {
         match k {
@@ -3189,6 +3382,10 @@ fn classify_named<'a>(
             "highway" => kind = format!("highway:{v}"),
             "amenity" => kind = format!("amenity:{v}"),
             "shop" => kind = format!("shop:{v}"),
+            "mountain_pass" if v.eq_ignore_ascii_case("yes") => mountain_pass = true,
+            "population" => population = parse_osm_population(v),
+            "ele" => ele_m = parse_osm_metres(v),
+            "prominence" => prominence_m = parse_osm_metres(v),
             // Plain named footprints (building=* + name=*) — not amenity/shop.
             // Amenity/shop/place above win when present so POIs stay classified.
             "building" if !v.eq_ignore_ascii_case("no") => is_building = true,
@@ -3198,6 +3395,9 @@ fn classify_named<'a>(
             }
             _ => {}
         }
+    }
+    if mountain_pass {
+        kind = "mountain_pass:yes".into();
     }
     let names_json = localized_store::names_json_from_tags(loc_tags.into_iter());
     let localized_extras = localized_store::localized_search_tokens(&names_json);
@@ -3232,7 +3432,18 @@ fn classify_named<'a>(
         loc_name.as_deref(),
         &localized_extras,
     );
-    Some((osm_id, display, search_doc, kind, names_json, lat, lon))
+    Some(ClassifiedNamed {
+        osm_id,
+        name: display,
+        search_doc,
+        kind,
+        names_json,
+        lat,
+        lon,
+        population,
+        ele_m,
+        prominence_m,
+    })
 }
 
 impl NameIndex {
@@ -5123,8 +5334,8 @@ mod tests {
             [("building", "yes"), ("name", "Espedalsvegen 656")].into_iter(),
         )
         .expect("named building");
-        assert_eq!(building.3, NAMED_BUILDING_KIND);
-        assert_eq!(building.1, "Espedalsvegen 656");
+        assert_eq!(building.kind, NAMED_BUILDING_KIND);
+        assert_eq!(building.name, "Espedalsvegen 656");
 
         let amenity = classify_named(
             1,
@@ -5138,7 +5349,7 @@ mod tests {
             .into_iter(),
         )
         .expect("townhall");
-        assert_eq!(amenity.3, "amenity:townhall");
+        assert_eq!(amenity.kind, "amenity:townhall");
 
         assert!(classify_named(
             2,
@@ -5154,7 +5365,58 @@ mod tests {
             [("building", "no"), ("name", "X")].into_iter(),
         )
         .unwrap();
-        assert_eq!(not_building.3, "named");
+        assert_eq!(not_building.kind, "named");
+    }
+
+    #[test]
+    fn classify_named_mountain_pass_and_metrics() {
+        let pass = classify_named(
+            263508905,
+            61.388_658_6,
+            8.810_615_8,
+            [
+                ("name", "Valdresflye"),
+                ("mountain_pass", "yes"),
+                ("ele", "1389"),
+                ("natural", "saddle"),
+            ]
+            .into_iter(),
+        )
+        .expect("pass");
+        assert_eq!(pass.kind, "mountain_pass:yes");
+        assert_eq!(pass.ele_m, Some(1389.0));
+
+        let peak = classify_named(
+            26862903,
+            61.636_472_1,
+            8.312_442_6,
+            [
+                ("name", "Galdhøpiggen"),
+                ("natural", "peak"),
+                ("ele", "2469"),
+                ("prominence", "2367"),
+            ]
+            .into_iter(),
+        )
+        .expect("peak");
+        assert_eq!(peak.kind, "natural:peak");
+        assert_eq!(peak.ele_m, Some(2469.0));
+        assert_eq!(peak.prominence_m, Some(2367.0));
+
+        let town = classify_named(
+            312573431,
+            60.726,
+            10.613,
+            [
+                ("name", "Raufoss"),
+                ("place", "town"),
+                ("population", "7918"),
+            ]
+            .into_iter(),
+        )
+        .expect("town");
+        assert_eq!(town.kind, "place:town");
+        assert_eq!(town.population, Some(7918));
     }
 
     /// Espedalsvegen 656 area (OSM way/435718754 coords) round-trips via bbox query.
@@ -5162,15 +5424,16 @@ mod tests {
     fn named_buildings_in_bbox_round_trip_espedal() {
         let mut idx = NameIndex::open_in_memory().expect("mem");
         // Simulate classify_named + upsert for the reported building.
-        let (id, name, _search_doc, kind, _names_json, lat, lon) = classify_named(
+        let c = classify_named(
             435718754,
             61.885_475,
             10.737_108,
             [("building", "yes"), ("name", "Espedalsvegen 656")].into_iter(),
         )
         .unwrap();
-        assert_eq!(kind, NAMED_BUILDING_KIND);
-        idx.upsert_entry(id, name.clone(), kind, lat, lon).unwrap();
+        assert_eq!(c.kind, NAMED_BUILDING_KIND);
+        idx.upsert_entry(c.osm_id, c.name.clone(), c.kind.clone(), c.lat, c.lon)
+            .unwrap();
         // Distractors: city + generic named (not building).
         idx.upsert_entry(9, "Lillehammer".into(), "place:city".into(), 61.115, 10.466)
             .unwrap();

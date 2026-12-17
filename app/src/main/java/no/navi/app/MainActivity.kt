@@ -10534,7 +10534,7 @@ private fun NaviMapScreen(configurationRevision: Int = 0) {
                                 weatherMapEpoch += 1
                                 status =
                                     if (on) {
-                                        "Map weather symbols on (cities, zoom ≤ ${weatherMapZoomMaxForUi().toInt()})"
+                                        "Map weather symbols on (regional, zoom ≤ ${weatherMapZoomMaxForUi().toInt()})"
                                     } else {
                                         "Map weather symbols off"
                                     }
@@ -11869,7 +11869,7 @@ private fun NaviMapScreen(configurationRevision: Int = 0) {
                         weatherMapEpoch += 1
                         status =
                             if (on) {
-                                "Map weather symbols on (cities, zoom ≤ ${weatherMapZoomMaxForUi().toInt()})"
+                                "Map weather symbols on (regional, zoom ≤ ${weatherMapZoomMaxForUi().toInt()})"
                             } else {
                                 "Map weather symbols off"
                             }
