@@ -1,6 +1,12 @@
 pluginManagement {
     repositories {
         google()
+        // GitHub-hosted runners share IPs that Maven Central rate-limits
+        // (403/429). Prefer Google's Central mirror on Actions; keep Central
+        // as fallback when the mirror lags a newly published artifact.
+        if (System.getenv("GITHUB_ACTIONS") == "true") {
+            maven("https://maven-central.storage-download.googleapis.com/maven2/")
+        }
         mavenCentral()
         gradlePluginPortal()
     }
@@ -10,6 +16,9 @@ dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
     repositories {
         google()
+        if (System.getenv("GITHUB_ACTIONS") == "true") {
+            maven("https://maven-central.storage-download.googleapis.com/maven2/")
+        }
         mavenCentral()
     }
 }
