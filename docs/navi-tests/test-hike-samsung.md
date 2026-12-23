@@ -7,12 +7,12 @@ HARD RULES
 2. Do not add this test to CI.
 3. Do not change the emulator specs.
 4. Use only Navi. No other navigation apps, routing services or reference tools.
-5. Drive everything through the app's UI on the emulator if possible: every setting, region
-   download, region deletion and the route planning itself.
+5. Prefer ADB commands over fiddling with the UI for every setting, region
+   download, region deletion and the route planning itself. Use the UI only
+   when ADB cannot perform the needed action.
 6. Monitor only through the emulator's ADB (logcat, dumpsys meminfo, screenshot,
    file listings). Monitoring must not change app state.
-7. ADB input is allowed for exactly one thing the UI cannot do: setting and
-   feeding the emulator's GPS position and date. Nothing else.
+7. Use fake GPS. Feed the GPS position and date over ADB.
 8. Do not close, force-stop or restart the app at any point.
 9. Do not force any bridges, land hops, ferries or road segments. Whatever the
    routing engine picks is the result.

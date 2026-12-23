@@ -2,6 +2,10 @@ Navi route: Vadsø loop, Volvo FMX 500 6x6 road rescue
 
 Plan this route in Navi with the Truck profile and the vehicle below. Write the results and the suggested pause locations to FMX-500.md.
 
+HARD RULES
+- Use fake GPS.
+- Prefer ADB commands over fiddling with the UI.
+
 Confirm that the correct regions was downloaded BEFORE ANY ROUTE PLANNING.
 
 Route

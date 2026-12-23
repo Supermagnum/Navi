@@ -1,5 +1,9 @@
 TASK: Verify and fix GPX import and export in Navi
 
+HARD RULES
+- Use fake GPS.
+- Prefer ADB commands over fiddling with the UI.
+
 Repo: Navi client. Create branch `fix/gpx-import-export` from the latest `dev`. Commit and push only to that branch, and open a PR against `dev`. Do not merge it. I decide on merging. Never run sudo yourself. If a step needs root, give me the exact commands and I'll run them.
 
 GOAL
@@ -27,7 +31,7 @@ IMPORT: REQUIREMENTS
 
 EXPORT: REQUIREMENTS
 - Export of an imported GPX: round trip import → export → import must give the same number of tracks, segments and points, coordinates within 1e-7°, and unchanged ele, time, names and segment boundaries.
-- Export of a route planned in the app: the line in the exported file must match the polyline on screen point for point, as a trk (and rte if that's supported). Plan real routes in the app with the GPS position set to the route's start, for example along part of Nordleden and part of St. Olavsleden.
+- Export of a route planned in the app: the line in the exported file must match the polyline on screen point for point, as a trk (and rte if that's supported). Plan real routes in the app with fake GPS set to the route's start, for example along part of Nordleden and part of St. Olavsleden.
 - Output must be valid GPX 1.1. Validate against the official XSD with xmllint and include the result in the report. Use UTF-8, a correct namespace and creator="Navi <version>".
 - Filenames with æøå must work through Android SAF and through share.
 

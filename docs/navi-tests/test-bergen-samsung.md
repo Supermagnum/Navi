@@ -2,6 +2,8 @@ Run the following test campaign on the samsung device, in the tests branch.
 Only create it if it does not exist.
 
 HARD RULES
+- Use fake GPS.
+- Prefer ADB commands over fiddling with the UI.
 - Do not alter any code that belongs to the app or the plugins.
 - Do not add this test to CI.
 - Use only Navi
@@ -10,12 +12,11 @@ HARD RULES
 - Do not force any bridges, land hops, ferries or road segments.
 - Monitor the test through the devices ADB (logcat, dumpsys meminfo,
   file listings). Monitoring must not change app state.
-- ADB input is allowed for exactly two things the app UI cannot do: setting and
-  feeding the emulator GPS position.
-  Nothing else.
+- Prefer ADB commands over fiddling with the UI. Set and feed fake GPS over ADB.
 - Do not close the app.
 - Number of nearby attractions found must be reported, several is expected.
-- Delete the downloaded regions, using the UI, before route planning.
+- Delete the downloaded regions before route planning. Prefer ADB commands over
+  fiddling with the UI for that deletion.
 - Do not alter expected values, kilometers, Maneuvers and total travel time must be within those. 
 
 MUST BE IN THE REPORT:
@@ -32,7 +33,7 @@ MUST BE IN THE REPORT:
 
 
 Route:
-- Start: Raufoss, Norway . 60.7277483,10.6109403  Set the emulator GPS to
+- Start: Raufoss, Norway . 60.7277483,10.6109403  Set fake GPS to
   start position, elevation 311 m.
 - End: Bergen busstasjon, Marken, Skuteviken, Bergenhus, Bergen, Vestland, 5008, Norge
 

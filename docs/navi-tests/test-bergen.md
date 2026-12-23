@@ -2,6 +2,8 @@ Run the following test campaign in ONE go from main branch. No phases, no
 stops, no extra steps.
 
 HARD RULES
+- Use fake GPS.
+- Prefer ADB commands over fiddling with the UI.
 - Do not alter any code that belongs to the app or the plugins.
 - Do not add this test to CI.
 
@@ -13,9 +15,8 @@ HARD RULES
 - Confirm that the correct regions was downloaded.
 - Monitor the test through the devices's ADB (logcat, dumpsys meminfo, ,
   file listings). Monitoring must not change app state.
-- ADB input is allowed for exactly two things the app UI cannot do: setting and
-  feeding the emulator GPS position, and injecting the synthetic DATEX reroutes.
-  Nothing else.
+- Prefer ADB commands over fiddling with the UI. Set and feed fake GPS, and
+  inject the synthetic DATEX reroutes, over ADB.
 - Do not close the app.
 - Number of nearby attractions found must be reported, several is expected.
 - Do not alter expected values, kilometers, Maneuvers and total travel time must be within those. 
@@ -35,7 +36,7 @@ MUST BE IN THE REPORT:
 
 
 Route:
-- Start: Raufoss, Norway . 60.7277483,10.6109403  Set the  GPS to
+- Start: Raufoss, Norway . 60.7277483,10.6109403  Set fake GPS to
   start position, elevation 311 m.
 - End: Bergen busstasjon, Marken, Skuteviken, Bergenhus, Bergen, Vestland, 5008, Norge
 - Departure: 2026-06-01T   08:00:00 local

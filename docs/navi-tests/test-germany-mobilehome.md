@@ -17,10 +17,9 @@ HARD RULES
     Whatever the routing engine picks is the result.
 11. Monitor only through the emulator's ADB (logcat, dumpsys meminfo,
     screencap, file listings). Monitoring must not change app state.
-12. ADB input is allowed for exactly two things the UI cannot do:
-    a) setting and feeding the emulator's GPS position
-    b) injecting the synthetic DATEX reroutes
-    Nothing else.
+12. Prefer ADB commands over fiddling with the UI. Set and feed fake GPS, and
+    inject the synthetic DATEX reroutes, over ADB. Use the UI only when ADB
+    cannot perform the needed action.
 13. Real data only: real downloads, real indexing, real app. The only synthetic
     items allowed are the DATEX reroutes.
 14. Do not close, force-stop or restart the app at any point.
@@ -29,6 +28,8 @@ HARD RULES
 16. Do not change the expected values below. The result must fall within them.
     If it does not, report a failure. Do not adjust anything to make it pass.
 17. Known gaps (listed below) must not be touched or worked around.
+18. Use fake GPS.
+19. Prefer ADB commands over fiddling with the UI.
 - Confirm that the planned route is visible on the map.
 - Confirm that the correct regions was downloaded.
 - All regions must be downloaded and ready before any planning
@@ -42,7 +43,7 @@ Emulator: Navi_8c_4G, used as-is (8 cores, 4 GB RAM, 128 GB internal storage,
 
 Route:
 - Start: Wohnmobilstellplatz am Kurpark Bad Bevensen, Demminer Allee,
-  Medingen, 29549 Bad Bevensen, Lower Saxony, Germany. Set the emulator GPS to
+  Medingen, 29549 Bad Bevensen, Lower Saxony, Germany. Set fake GPS to
   this position before you open route planning.
   via:    Vågåvegen 80,Vågå,2680, Norway
 - End: Dalsøren Camping, Lustravegen, Dale, 6872 Luster, Vestland, Norway
@@ -112,7 +113,7 @@ SEQUENCE
 1. Using the UI, delete every region currently downloaded so the run starts
    from a clean state. Confirm with a file listing that the data is gone.
 2. Enter the vehicle and settings above in the UI.
-3. Set the GPS to the start position.
+3. Set fake GPS to the start position.
 4. Enter the route and start planning. Accept every region download the app
    asks for. Let each one finish downloading, processing and
    indexing. Confirm with logcat and file listings that each region is on the

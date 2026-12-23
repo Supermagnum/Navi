@@ -10,24 +10,26 @@ HARD RULES
 3. Do not add this test to CI.
 4. Instrumented tests allowed. No stubs of any kind.
 5. Use only Navi. No other navigation apps, routing services or reference tools.
-6. Drive everything with adb: every setting, every accepted download, the route
-   planning, GPS, the DATEX reroutes and all monitoring. Settings, downloads and
-   planning go through the app's real UI, operated with "adb shell input" and
-   read with "uiautomator dump". Do not set them by editing preferences,
-   databases or files.
-7. Do not start any region download yourself. The only downloads are the ones
+6. Prefer ADB commands over fiddling with the UI. Drive everything with adb:
+   every setting, every accepted download, the route planning, fake GPS, the
+   DATEX reroutes and all monitoring. Settings, downloads and planning go
+   through the app's real UI, operated with "adb shell input" and read with
+   "uiautomator dump". Do not set them by editing preferences, databases or
+   files.
+7. Use fake GPS.
+8. Do not start any region download yourself. The only downloads are the ones
    the app requests on its own (Long trip), and you accept them in the UI.
-8. Do not compute the final route until every region the route needs is
+9. Do not compute the final route until every region the route needs is
    downloaded, has its databases and is fully indexed.
-9. Do not force any bridges, land hops, ferries or road segments, and do not
-   alter the route plan. Whatever the routing engine picks is the result.
-10. Monitoring must not change app state.
-11. Real data only: real downloads, real indexing, real app. The only synthetic
+10. Do not force any bridges, land hops, ferries or road segments, and do not
+    alter the route plan. Whatever the routing engine picks is the result.
+11. Monitoring must not change app state.
+12. Real data only: real downloads, real indexing, real app. The only synthetic
     items allowed are the DATEX reroutes.
-12. Do not close, force-stop or restart the app at any point. Never use
+13. Do not close, force-stop or restart the app at any point. Never use
     "am force-stop", "am kill", "am start -S", "pm clear", "adb install",
     "adb uninstall" or "adb reboot" during the run.
-13. Do not change the expected values below. The result must fall within them.
+14. Do not change the expected values below. The result must fall within them.
     If it does not, report a failure. Do not adjust anything to make it pass.
     - All regions must be downloaded and ready before any planning
 
@@ -124,6 +126,16 @@ scroll() { adb shell input swipe 500 1400 500 600 400; }             # adjust to
 shot()   { adb exec-out screencap -p > "$OUT/$1.png"; }
 ```
 
+Fake GPS: use the fake GPS position support already built into Navi, sent over
+adb. Find its exact command and parameters in the source before starting, and
+fill it in here. Do not write or change any code for it, and do not use another
+mock location app.
+
+```bash
+# gps LON LAT ALT SPEED
+gps() { adb shell <Navi fake GPS command with $1 $2 $3 $4> </dev/null >/dev/null; }
+```
+
 Use the labels exactly as they appear in the ui output. If an element has no
 text, read its bounds from the ui output and use "adb shell input tap X Y".
 
@@ -155,11 +167,11 @@ SEQUENCE
    Set the remaining fields in the list the same way, and read every value back
    with "ui" before continuing.
 
-3. Set the GPS to the start position at 4 m elevation. The order is longitude,
-   latitude, altitude.
+3. Set Navi's fake GPS to the start position at 4 m elevation, and confirm on
+   the map that the position is correct.
 
-    adb emu geo fix 29.6338065 69.9740909 4
-    adb shell dumpsys location | grep -i "last location"
+    gps 29.6338065 69.9740909 4 0
+    shot start-position
 
 4. Enter the route and start planning.
 
@@ -187,10 +199,11 @@ SEQUENCE
 
 6. Replay the route from start to end, following the planned route and the
    departure time. Build replay.txt from the pulled geometry, one line per second
-   of driving: longitude latitude altitude speed (speed in knots).
+   of driving: longitude latitude altitude speed (in the unit the fake GPS
+   command expects).
 
-    while read -r lon lat alt kn; do
-      adb emu geo fix $lon $lat $alt 12 $kn </dev/null >/dev/null    # 12 = satellites
+    while read -r lon lat alt speed; do
+      gps $lon $lat $alt $speed
       sleep 1
     done < "$OUT/replay.txt"
 

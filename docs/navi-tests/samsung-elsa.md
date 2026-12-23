@@ -10,26 +10,28 @@ HARD RULES
 3. Do not add this test to CI.
 4. Instrumented tests allowed. No stubs of any kind.
 5. Use only Navi. No other navigation apps, routing services or reference tools.
-6. Drive everything with adb: every setting, every accepted download, the route
-   planning, GPS, the DATEX reroutes and all monitoring. Settings, downloads and
-   planning go through the app's real UI, operated with "adb shell input" and
-   read with "uiautomator dump". Do not set them by editing preferences,
-   databases or files.
-7. Do not start any region download yourself. The only downloads are the ones
+6. Prefer ADB commands over fiddling with the UI. Drive everything with adb:
+   every setting, every accepted download, the route planning, fake GPS, the
+   DATEX reroutes and all monitoring. Settings, downloads and planning go
+   through the app's real UI, operated with "adb shell input" and read with
+   "uiautomator dump". Do not set them by editing preferences, databases or
+   files.
+7. Use fake GPS.
+8. Do not start any region download yourself. The only downloads are the ones
    the app requests on its own (Long trip), and you accept them in the UI.
-8. Do not compute the final route until every region the route needs is
+9. Do not compute the final route until every region the route needs is
    downloaded, has its databases and is fully indexed.
-9. Do not force any bridges, land hops, ferries or road segments, and do not
-   alter the route plan. Whatever the routing engine picks is the result.
-10. Monitoring must not change app state.
-11. Real data only: real downloads, real indexing, real app. The only synthetic
+10. Do not force any bridges, land hops, ferries or road segments, and do not
+    alter the route plan. Whatever the routing engine picks is the result.
+11. Monitoring must not change app state.
+12. Real data only: real downloads, real indexing, real app. The only synthetic
     items allowed are the DATEX reroutes.
-12. Do not close, force-stop or restart the app at any point. Never use
+13. Do not close, force-stop or restart the app at any point. Never use
     "am force-stop", "am kill", "am start -S", "pm clear", "adb install",
     "adb uninstall" or "adb reboot" during the run.
-13. Take a screenshot each time the simulated position passes a town. Name each
+14. Take a screenshot each time the simulated position passes a town. Name each
     one after the town.
-14. Do not change the expected values below. The result must fall within them.
+15. Do not change the expected values below. The result must fall within them.
     If it does not, report a failure. Do not adjust anything to make it pass.
     - All regions must be downloaded and ready before any planning
 
@@ -216,7 +218,7 @@ SEQUENCE
 
       Write the exact command and time of each injection in the report. If the app
       has no such entry point, report it as a failure. Do not write one.
-   b) Take the screenshots required by rule 13, as each town is passed:
+   b) Take the screenshots required by rule 14, as each town is passed:
 
     shot town-<name>
 
