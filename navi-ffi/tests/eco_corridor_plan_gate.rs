@@ -148,11 +148,34 @@ fn eco_raufoss_dombas_pack_hit_reweight_and_distance() {
         "eco-on wall {wall_on:.1}s >> eco-off {wall_off:.1}s; report={}",
         on.report
     );
+    let off_j = extract_f64(&off.report, "eco_net_j");
+    let on_j = extract_f64(&on.report, "eco_net_j");
+    assert!(
+        off_j > 0.0 && on_j > 0.0,
+        "both plans must report eco_net_j; off={off_j} on={on_j}"
+    );
+    assert!(
+        on_j <= off_j + 1.0,
+        "ECO-on energy {on_j:.0} J exceeds ECO-off {off_j:.0} J"
+    );
 
     eprintln!(
         "eco_gate ok: off wall={wall_off:.1}s km={:.2}; on wall={wall_on:.1}s km={:.2} eco_reweight_ms={eco_ms}",
         off.distance_km, on.distance_km
     );
+}
+
+fn extract_f64(report: &str, key: &str) -> f64 {
+    let prefix = format!("{key}=");
+    let mut last = 0.0;
+    for part in report.split(['\n', ' ', ';', '|']) {
+        if let Some(rest) = part.strip_prefix(&prefix) {
+            if let Ok(v) = rest.parse::<f64>() {
+                last = v;
+            }
+        }
+    }
+    last
 }
 
 fn extract_u64(report: &str, key: &str) -> u64 {

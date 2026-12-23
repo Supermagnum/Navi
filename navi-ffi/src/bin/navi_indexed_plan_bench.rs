@@ -19,6 +19,8 @@ fn main() {
     let pbf = arg(&args, "--pbf");
     let elev = arg(&args, "--elev-dir");
     let cache = arg(&args, "--cache-dir");
+    let data_dir = arg_or(&args, "--data-dir", &cache);
+    let pack_dir = arg_or(&args, "--pack-dir", &cache);
     let slat: f64 = arg(&args, "--start-lat").parse().unwrap();
     let slon: f64 = arg(&args, "--start-lon").parse().unwrap();
     let elat: f64 = arg(&args, "--end-lat").parse().unwrap();
@@ -64,8 +66,28 @@ fn main() {
             .as_str(),
         "1" | "true" | "yes" | "on"
     ) {
-        for stem in ["ostlandet-latest", "vestlandet-latest"] {
-            let msg = ensure_corridor_skeleton(cache.clone(), stem.to_string(), profile);
+        let pack_path = std::path::Path::new(&pack_dir);
+        let mut stems = Vec::new();
+        if let Ok(rd) = std::fs::read_dir(pack_path) {
+            for ent in rd.flatten() {
+                let name = ent.file_name();
+                let Some(s) = name.to_str() else {
+                    continue;
+                };
+                if let Some(stem) = s.strip_suffix(".navi-manifest.json") {
+                    if !stem.is_empty() {
+                        stems.push(stem.to_string());
+                    }
+                }
+            }
+        }
+        stems.sort();
+        stems.dedup();
+        if stems.is_empty() {
+            eprintln!("ensure_skel: no downloaded pack manifests in {pack_dir}");
+        }
+        for stem in stems {
+            let msg = ensure_corridor_skeleton(pack_dir.clone(), stem.clone(), profile);
             eprintln!("ensure_skel {stem}: {}", msg.lines().next().unwrap_or(""));
         }
     }
@@ -112,8 +134,8 @@ fn main() {
             false,
             vehicle,
             false,
-            String::new(),
-            String::new(),
+            data_dir,
+            pack_dir,
             false,
             None,
             Vec::new(),
@@ -173,6 +195,9 @@ fn main() {
             || line.contains("plan_duration_ms")
             || line.starts_with("FAIL")
             || line.starts_with("snap_")
+            || line.starts_with("eco_")
+            || line.starts_with("priority_path_share")
+            || line.starts_with("motorway_share")
         {
             println!("REPORT\t{line}");
         }

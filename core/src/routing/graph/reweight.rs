@@ -6,7 +6,7 @@ use crate::routing::elevation::ElevationService;
 
 use super::builder::{GraphEdge, RouteGraph};
 
-fn eco_joules_for_edge(
+pub fn eco_joules_for_edge(
     edge: &GraphEdge,
     elevation: &ElevationService,
     eco: &EcoConfig,

@@ -31,6 +31,20 @@ fun parseLatLonQuery(raw: String): Pair<Double, Double>? {
 }
 
 /**
+ * True for a usable WGS84 fix. `0,0` is the app's unknown-position sentinel.
+ * Non-finite values, out-of-range coordinates, and that sentinel are rejected.
+ */
+fun isValidGpsFix(
+    lat: Double,
+    lon: Double,
+): Boolean =
+    lat.isFinite() &&
+        lon.isFinite() &&
+        lat in -90.0..90.0 &&
+        lon in -180.0..180.0 &&
+        (lat != 0.0 || lon != 0.0)
+
+/**
  * True when the text is two numeric parts (lat, lon style), even if the
  * values are out of range. Used to block Nominatim from treating a stray
  * coordinate as a place name (`1280060.393,5.324`).

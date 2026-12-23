@@ -488,7 +488,7 @@ internal fun ComapsDrapeMap(
                         rotationRef.get() == MapRotationMode.NorthUp -> ComapsDrape.Follow.NORTH_UP
                         else -> ComapsDrape.Follow.HEADING_UP
                     }
-                val hasFix = st.gpsLat != 0.0 || st.gpsLon != 0.0
+                val hasFix = isValidGpsFix(st.gpsLat, st.gpsLon)
                 val cam = backend.camera()
                 val wantNav =
                     navigatingRef.get() && wantFollow != ComapsDrape.Follow.FREE
@@ -584,7 +584,9 @@ internal fun ComapsDrapeMap(
         } else {
             val lat = state.cameraLat ?: cam.lat
             val lon = state.cameraLon ?: cam.lon
-            backend.setCamera(lat, lon, z, ComapsDrape.NO_BEARING, false)
+            if (lat.isFinite() && lon.isFinite()) {
+                backend.setCamera(lat, lon, z, ComapsDrape.NO_BEARING, false)
+            }
         }
         NaviMapTestHooks.lastCameraZoom = z
     }
@@ -594,6 +596,7 @@ internal fun ComapsDrapeMap(
         if (state.followGps && !NaviMapTestHooks.disableGpsFollow) return@LaunchedEffect
         val lat = state.cameraLat ?: return@LaunchedEffect
         val lon = state.cameraLon ?: return@LaunchedEffect
+        if (!lat.isFinite() || !lon.isFinite()) return@LaunchedEffect
         val cam = backend.camera()
         val z = state.cameraZoom ?: -1.0
         if (cam != null &&

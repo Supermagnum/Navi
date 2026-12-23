@@ -201,9 +201,10 @@ object MwmProductionPlanner {
         /** Nested tunnel replans pass false so avoidance does not recurse. */
         applyTunnelAvoidance: Boolean = true,
         /**
-         * Eco routing on the MWM/CoMaps path. CoMaps has no joule weights; eco maps
-         * to [FfiComapsOptimize.PREFER_NON_MOTORWAY] (same lever as avoid-motorways)
-         * so the router prefers the easier / less motorway corridor.
+         * Eco routing on the MWM/CoMaps path. CoMaps has no joule weights, so ECO
+         * does not reuse avoid-motorways. The planner scores the time route and a
+         * non-motorway candidate with Navi's energy model and keeps the lower-energy
+         * geometry.
          */
         ecoEnabled: Boolean = false,
         /**
@@ -276,8 +277,9 @@ object MwmProductionPlanner {
         // Nested DATEX / tunnel plans see the same cache and must not clear it.
         val ownsTunnelCache = tunnelLegCache == null && avoidTunnels && applyTunnelAvoidance
         if (ownsTunnelCache) tunnelLegCache = TunnelLegCache()
-        // CoMaps eco lever: prefer non-motorway (easier / more economic corridor).
-        val preferNonMotorway = ecoEnabled || avoidMotorways
+        // ECO is scored after planning; CoMaps itself stays on time unless the
+        // user asked to avoid motorways.
+        val preferNonMotorway = avoidMotorways
         Log.i(
             TAG,
             "planner=mwm profile=$profile vias=${vias.size} eco=$ecoEnabled " +
@@ -300,8 +302,8 @@ object MwmProductionPlanner {
             }
             comapsSessionSetAvoidOptions(
                 avoidToll = avoidTolls,
-                // Eco also asks CoMaps to treat motorways as avoided (same as
-                // PREFER_NON_MOTORWAY in ApplyAvoidSettings).
+                // Avoid-motorways is a user constraint. ECO is scored after
+                // planning against Navi's energy model.
                 avoidMotorway = preferNonMotorway,
                 avoidFerry = avoidFerries,
                 avoidDirty = false,
@@ -473,11 +475,131 @@ object MwmProductionPlanner {
                         base = result,
                     )
             }
+            if (ecoEnabled && !avoidMotorways && result.report.contains("PASS") && !cancelled()) {
+                result =
+                    pickLowerEnergyEcoCandidate(
+                        context = context,
+                        profile = profile,
+                        startLat = startLat,
+                        startLon = startLon,
+                        endLat = endLat,
+                        endLon = endLon,
+                        vias = vias,
+                        avoidTolls = avoidTolls,
+                        avoidFerries = avoidFerries,
+                        avoidTunnels = avoidTunnels,
+                        turnsLocale = turnsLocale,
+                        bikeWetland = bikeWetland,
+                        preferOfficialNetworks = preferOfficialNetworks,
+                        preferPilgrimRoutes = preferPilgrimRoutes,
+                        timeRoute = result,
+                    )
+            }
             finish(enrichMwmPlan(context, profile, result, ecoEnabled))
         } finally {
             if (ownsTunnelCache) tunnelLegCache = null
             setMwmProductionPlannerActive(false)
         }
+    }
+
+    private fun pickLowerEnergyEcoCandidate(
+        context: Context,
+        profile: TravelProfile,
+        startLat: Double,
+        startLon: Double,
+        endLat: Double,
+        endLon: Double,
+        vias: List<Pair<Double, Double>>,
+        avoidTolls: Boolean,
+        avoidFerries: Boolean,
+        avoidTunnels: Boolean,
+        turnsLocale: String,
+        bikeWetland: Boolean,
+        preferOfficialNetworks: Boolean,
+        preferPilgrimRoutes: Boolean,
+        timeRoute: CorridorRouteResult,
+    ): CorridorRouteResult {
+        val timeClimb =
+            parseReportDouble(timeRoute.report, "ascent_m")
+                ?: parseReportDouble(timeRoute.report, "climb_m")
+                ?: 0.0
+        val timeDescent = parseReportDouble(timeRoute.report, "descent_m") ?: 0.0
+        val timeJ =
+            MwmEcoEnergy.tripEnergyJ(
+                profile,
+                timeRoute.distanceKm * 1000.0,
+                timeClimb,
+                timeDescent,
+            )
+        val candidate =
+            plan(
+                context = context,
+                profile = profile,
+                startLat = startLat,
+                startLon = startLon,
+                endLat = endLat,
+                endLon = endLon,
+                vias = vias,
+                avoidMotorways = true,
+                avoidTolls = avoidTolls,
+                avoidFerries = avoidFerries,
+                turnsLocale = turnsLocale,
+                bikeWetland = bikeWetland,
+                avoidTunnels = avoidTunnels,
+                applyDatexAvoidance = false,
+                applyTunnelAvoidance = false,
+                ecoEnabled = false,
+                preferOfficialNetworks = preferOfficialNetworks,
+                preferPilgrimRoutes = preferPilgrimRoutes,
+                applyNamedRouteStubs = false,
+            )
+        if (!candidate.report.contains("PASS")) {
+            Log.i(TAG, "eco candidate failed; keep time route energy_j=$timeJ")
+            return timeRoute
+        }
+        val candClimb =
+            parseReportDouble(candidate.report, "ascent_m")
+                ?: parseReportDouble(candidate.report, "climb_m")
+                ?: 0.0
+        val candDescent = parseReportDouble(candidate.report, "descent_m") ?: 0.0
+        val candJ =
+            MwmEcoEnergy.tripEnergyJ(
+                profile,
+                candidate.distanceKm * 1000.0,
+                candClimb,
+                candDescent,
+            )
+        Log.i(
+            TAG,
+            "eco_mwm time_j=${"%.0f".format(Locale.US, timeJ)} cand_j=${"%.0f".format(Locale.US, candJ)} " +
+                "time_km=${timeRoute.distanceKm} cand_km=${candidate.distanceKm}",
+        )
+        return if (candJ + 1.0 < timeJ) {
+            candidate.copy(
+                report =
+                    candidate.report.trimEnd() +
+                        "\neco_mwm_pick=candidate; eco_time_j=${timeJ.toLong()}; eco_cand_j=${candJ.toLong()}\n",
+            )
+        } else {
+            timeRoute.copy(
+                report =
+                    timeRoute.report.trimEnd() +
+                        "\neco_mwm_pick=time; eco_time_j=${timeJ.toLong()}; eco_cand_j=${candJ.toLong()}\n",
+            )
+        }
+    }
+
+    private fun parseReportDouble(
+        report: String,
+        key: String,
+    ): Double? {
+        val prefix = "$key="
+        for (part in report.split('\n', ' ', ';')) {
+            if (part.startsWith(prefix)) {
+                return part.removePrefix(prefix).toDoubleOrNull()
+            }
+        }
+        return null
     }
 
     /**

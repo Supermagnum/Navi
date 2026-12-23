@@ -17,3 +17,4 @@
 0018-navi-skip-search-without-sdx.patch
 0019-navi-register-overviews-without-storage.patch
 0020-navi-overview-multi-world-tests.patch
+0021-navi-drape-reject-nonfinite-camera.patch

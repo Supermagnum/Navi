@@ -24,9 +24,29 @@ pub struct EcoEnergyBreakdown {
 }
 
 /// Path eco energy with climb and descent halves separated (for diagnostic logs).
+///
+/// Uses the same per-edge joule model as A* eco weights, including the ferry
+/// special-case. Parallel edges are resolved with the default (time) lookup;
+/// prefer [`path_eco_energy_breakdown_from_edges`] when A* recorded the edges.
 pub fn path_eco_energy_breakdown(
     graph: &RouteGraph,
     path: &[NodeId],
+    elevation: &ElevationService,
+    eco: &EcoConfig,
+) -> EcoEnergyBreakdown {
+    let mut edges = Vec::with_capacity(path.len().saturating_sub(1));
+    for w in path.windows(2) {
+        if let Some(idx) = graph.edge_index(w[0], w[1]) {
+            edges.push(idx);
+        }
+    }
+    path_eco_energy_breakdown_from_edges(graph, &edges, elevation, eco)
+}
+
+/// Score A*-recorded edges with the same joule model as [`compute_eco_weights`].
+pub fn path_eco_energy_breakdown_from_edges(
+    graph: &RouteGraph,
+    edge_indices: &[usize],
     elevation: &ElevationService,
     eco: &EcoConfig,
 ) -> EcoEnergyBreakdown {
@@ -34,11 +54,10 @@ pub fn path_eco_energy_breakdown(
     let mut descent_m = 0.0;
     let mut uphill_energy_j = 0.0;
     let mut downhill_energy_j = 0.0;
-    for w in path.windows(2) {
-        let Some(idx) = graph.edge_index(w[0], w[1]) else {
+    for &idx in edge_indices {
+        let Some(e) = graph.edges.get(idx) else {
             continue;
         };
-        let e = &graph.edges[idx];
         let delta_h = match (
             elevation.get_elevation(e.start_lat, e.start_lon),
             elevation.get_elevation(e.end_lat, e.end_lon),
@@ -46,9 +65,11 @@ pub fn path_eco_energy_breakdown(
             (Some(a), Some(b)) => b - a,
             _ => 0.0,
         };
-        let seg = eco.segment_energy_joules(e.length_m, delta_h);
-        if delta_h >= 0.0 {
-            climb_m += delta_h;
+        let seg = crate::routing::graph::eco_joules_for_edge(e, elevation, eco, None);
+        if e.is_ferry || delta_h >= 0.0 {
+            if !e.is_ferry {
+                climb_m += delta_h;
+            }
             uphill_energy_j += seg;
         } else {
             descent_m += -delta_h;
@@ -67,6 +88,16 @@ pub fn path_eco_energy_breakdown(
         regen_credit_j,
         net_energy_j: uphill_energy_j + downhill_energy_j,
     }
+}
+
+/// Net joules of A*-recorded edges under the eco energy model.
+pub fn path_eco_energy_j_from_edges(
+    graph: &RouteGraph,
+    edge_indices: &[usize],
+    elevation: &ElevationService,
+    eco: &EcoConfig,
+) -> f64 {
+    path_eco_energy_breakdown_from_edges(graph, edge_indices, elevation, eco).net_energy_j
 }
 
 pub fn format_eco_energy_breakdown_report(b: &EcoEnergyBreakdown) -> String {

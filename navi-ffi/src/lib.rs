@@ -4043,6 +4043,24 @@ fn plan_car_route_inner(
 
         // Stage B plans only on fresh skeletons: a stale or missing corridor
         // skeleton stops here instead of being read with another build's data.
+        // Host plans generate a skeleton for every downloaded pack stem first.
+        #[cfg(not(target_os = "android"))]
+        {
+            for dir in &pack_dirs {
+                for stem in driver_break_core::routing::indexed::downloaded_pack_stems(dir) {
+                    if let Err(e) = driver_break_core::routing::indexed::ensure_corridor_skeleton(
+                        dir,
+                        &stem,
+                        routing_profile,
+                    ) {
+                        log::warn!(
+                            target: "NaviPlan",
+                            "host ensure_corridor_skeleton stem={stem}: {e:#}"
+                        );
+                    }
+                }
+            }
+        }
         let missing_skel = driver_break_core::routing::indexed::stems_missing_corridor_skeleton(
             &pack_dir_refs,
             &route_points,
@@ -5677,6 +5695,36 @@ fn plan_car_route_inner(
     }
 
     let data_dir = plan_pack_data_dir(pbf, &data_dir);
+    // ECO A* minimises joules, but keep the time-optimal path when it uses less
+    // energy under the same model (search / summary mismatch safety net).
+    if use_eco {
+        let eco = eco_for_travel_profile(profile);
+        let eco_j = driver_break_core::routing::path_eco_energy_j_from_edges(
+            &graph,
+            &path_edges,
+            &elevation,
+            &eco,
+        );
+        let mut time_opts = used_opts.clone();
+        time_opts.eco_weights = None;
+        let stats = graph.shortest_path_with_options_stats(s, g, false, &time_opts);
+        if let Some((tp, te, _)) = stats.path {
+            let time_j = driver_break_core::routing::path_eco_energy_j_from_edges(
+                &graph, &te, &elevation, &eco,
+            );
+            if time_j + 1.0 < eco_j {
+                report.push_str(&format!(
+                    "eco_fallback=time_path; eco_search_j={eco_j:.0}; time_path_j={time_j:.0}\n"
+                ));
+                path = tp;
+                path_edges = te;
+            } else {
+                report.push_str(&format!(
+                    "eco_search_j={eco_j:.0}; time_path_j={time_j:.0}\n"
+                ));
+            }
+        }
+    }
     // Historical stage name `graph_build_ms` = pack load + eco reweight (not A*).
     let graph_build_ms = pack_load_ms_acc.saturating_add(eco_reweight_ms_acc);
     let network_pref_ms = 0u64;
@@ -6329,10 +6377,14 @@ fn plan_car_route_inner(
             &range,
         ));
     }
-    if use_eco {
+    {
         let eco = eco_for_travel_profile(profile);
-        let breakdown =
-            driver_break_core::routing::path_eco_energy_breakdown(&graph, &path, &elevation, &eco);
+        let breakdown = driver_break_core::routing::path_eco_energy_breakdown_from_edges(
+            &graph,
+            &path_edges,
+            &elevation,
+            &eco,
+        );
         report
             .push_str(&driver_break_core::routing::format_eco_energy_breakdown_report(&breakdown));
     }

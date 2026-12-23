@@ -250,6 +250,30 @@ class OnlinePlaceSearchParseTest {
     }
 }
 
+class GpsFixValidityTest {
+    @Test
+    fun rejectsUnknownAndNonFiniteFixes() {
+        assertFalse(isValidGpsFix(0.0, 0.0))
+        assertFalse(isValidGpsFix(Double.NaN, Double.NaN))
+        assertFalse(isValidGpsFix(60.56, Double.NaN))
+        assertFalse(isValidGpsFix(Double.POSITIVE_INFINITY, 11.25))
+        assertFalse(isValidGpsFix(91.0, 11.25))
+        assertTrue(isValidGpsFix(60.5621914, 11.2561239))
+        assertFalse(isValidGpsFix(Double.NaN, 11.2561239))
+    }
+}
+
+class MwmEcoEnergyTest {
+    @Test
+    fun longerOrClimbingTripUsesMoreEnergy() {
+        val shortFlat = MwmEcoEnergy.tripEnergyJ(uniffi.navi.TravelProfile.CAR, 10_000.0, 0.0, 0.0)
+        val longFlat = MwmEcoEnergy.tripEnergyJ(uniffi.navi.TravelProfile.CAR, 20_000.0, 0.0, 0.0)
+        val climb = MwmEcoEnergy.tripEnergyJ(uniffi.navi.TravelProfile.CAR, 10_000.0, 100.0, 0.0)
+        assertTrue(longFlat > shortFlat)
+        assertTrue(climb > shortFlat)
+    }
+}
+
 class GpsImmediateWaypointTest {
     @Test
     fun immediateHitMatchesTypedCoordinates() {

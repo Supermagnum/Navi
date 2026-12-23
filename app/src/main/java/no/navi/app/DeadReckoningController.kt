@@ -137,7 +137,7 @@ class DeadReckoningController(
         val acc = if (loc.hasAccuracy()) loc.accuracy else null
         val available =
             loc.provider != null &&
-                (loc.latitude != 0.0 || loc.longitude != 0.0) &&
+                isValidGpsFix(loc.latitude, loc.longitude) &&
                 loc.provider != "none"
         val sample =
             GpsSample(

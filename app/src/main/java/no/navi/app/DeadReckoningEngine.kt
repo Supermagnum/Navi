@@ -1197,7 +1197,7 @@ class DeadReckoningEngine(
 
     private fun isGoodFix(sample: GpsSample): Boolean {
         if (!sample.available) return false
-        if (sample.lat == 0.0 && sample.lon == 0.0) return false
+        if (!isValidGpsFix(sample.lat, sample.lon)) return false
         val acc = sample.accuracyM ?: return true
         return acc.isFinite() && acc > 0f && acc <= config.goodAccuracyM
     }

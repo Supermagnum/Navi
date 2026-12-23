@@ -1108,7 +1108,8 @@ impl RouteGraph {
         let surface_mode = options
             .surface_routing_mode
             .unwrap_or(self.surface_routing_mode);
-        let use_surface_transitions = surface_mode == SurfaceRoutingMode::Car
+        let use_surface_transitions = !use_eco
+            && surface_mode == SurfaceRoutingMode::Car
             && matches!(self.profile, RoutingProfile::Car | RoutingProfile::Truck);
         let mut best: Option<(usize, u64)> = None;
         for &idx in self.outgoing_edge_indices(from) {
@@ -2346,7 +2347,9 @@ impl RouteGraph {
         let surface_mode = options
             .surface_routing_mode
             .unwrap_or(self.surface_routing_mode);
-        let use_surface_transitions = surface_mode == SurfaceRoutingMode::Car
+        // Surface-transition metres must not be added to ECO joule costs.
+        let use_surface_transitions = !use_eco
+            && surface_mode == SurfaceRoutingMode::Car
             && matches!(self.profile, RoutingProfile::Car | RoutingProfile::Truck);
         // Soft multipliers are ≥ 1. Heuristic uses min(cost/endpoint_chord) so it
         // stays admissible on real OSM (≈1.0×haversine) and on synthetic fixtures.
@@ -3764,14 +3767,21 @@ fn edge_travel_cost(
         }
     };
     // Soft preference layers (bike / surface / network / wetland) scale
-    // `cost_mult` without mutating travel-time `base_weight`.
-    if edge.cost_mult.is_finite() && edge.cost_mult > 0.0 && (edge.cost_mult - 1.0).abs() > 1e-12 {
+    // `cost_mult` without mutating travel-time `base_weight`. ECO search
+    // minimises physical joules, so these time/comfort multipliers stay off.
+    if !use_eco
+        && edge.cost_mult.is_finite()
+        && edge.cost_mult > 0.0
+        && (edge.cost_mult - 1.0).abs() > 1e-12
+    {
         cost *= edge.cost_mult;
     }
-    if let Some((mode, profile)) = options.motor_soft {
-        let mult = crate::routing::graph::edge_motor_soft_multiplier(edge, mode, profile);
-        if mult > 1.0 + 1e-9 {
-            cost *= mult;
+    if !use_eco {
+        if let Some((mode, profile)) = options.motor_soft {
+            let mult = crate::routing::graph::edge_motor_soft_multiplier(edge, mode, profile);
+            if mult > 1.0 + 1e-9 {
+                cost *= mult;
+            }
         }
     }
     if options.toll_policy == crate::routing::toll::TollPolicy::Penalize && edge.is_toll {
@@ -6806,5 +6816,31 @@ mod tests {
         assert!((tunnels[0].1 - 350.0).abs() < 1e-9);
         assert!(graph.path_ferry_legs(&[]).is_empty());
         assert!(graph.path_tunnel_legs(&[]).is_empty());
+    }
+
+    #[test]
+    fn eco_search_cost_ignores_motor_soft_and_surface_mult() {
+        let mut edge = test_edge(1, 2, 60.0, 10.0, 60.0, 10.01);
+        edge.eco_weight = Some(1_000.0);
+        edge.cost_mult = 4.0;
+        edge.surface_quality = SurfaceQuality::Poor;
+        let opts = RouteOptions {
+            eco_weights: Some(std::sync::Arc::new(vec![1_000.0])),
+            motor_soft: Some((
+                SurfaceRoutingMode::Car,
+                crate::routing::graph::MotorSoftCostProfile::MobileHome,
+            )),
+            ..RouteOptions::default()
+        };
+        let eco_cost = edge_travel_cost(&edge, 0, true, &opts, RoutingProfile::Car);
+        let time_cost = edge_travel_cost(&edge, 0, false, &opts, RoutingProfile::Car);
+        assert!(
+            (eco_cost - 1_000.0).abs() < 1e-6,
+            "ECO cost must stay physical joules, got {eco_cost}"
+        );
+        assert!(
+            time_cost > eco_cost,
+            "time search still applies surface/motor_soft, got {time_cost}"
+        );
     }
 }

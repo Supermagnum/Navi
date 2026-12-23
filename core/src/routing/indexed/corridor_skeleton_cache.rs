@@ -677,6 +677,28 @@ pub fn ensure_corridor_skeleton(
     Ok(())
 }
 
+/// Stems with a pack manifest in `home` (downloaded / converted regions).
+pub fn downloaded_pack_stems(home: &Path) -> Vec<String> {
+    let mut stems = Vec::new();
+    let Ok(rd) = fs::read_dir(home) else {
+        return stems;
+    };
+    for ent in rd.flatten() {
+        let name = ent.file_name();
+        let Some(s) = name.to_str() else {
+            continue;
+        };
+        if let Some(stem) = s.strip_suffix(".navi-manifest.json") {
+            if !stem.is_empty() {
+                stems.push(stem.to_string());
+            }
+        }
+    }
+    stems.sort();
+    stems.dedup();
+    stems
+}
+
 /// Stems among `pack_dirs` that are on the trip corridor but lack a fresh
 /// skeleton ([`skeleton_fresh`]).
 pub fn stems_missing_corridor_skeleton(
@@ -737,6 +759,22 @@ mod tests {
         .unwrap();
         let fp = want_fingerprint(home, stem, RoutingProfile::Car);
         fs::write(skeleton_meta_path(home, stem), fp).unwrap();
+    }
+
+    #[test]
+    fn downloaded_pack_stems_lists_every_manifest() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        install(home, "ostlandet-latest", b"a");
+        install(home, "trondelag-latest", b"b");
+        fs::write(home.join("readme.txt"), b"no").unwrap();
+        assert_eq!(
+            downloaded_pack_stems(home),
+            vec![
+                "ostlandet-latest".to_string(),
+                "trondelag-latest".to_string()
+            ]
+        );
     }
 
     #[test]

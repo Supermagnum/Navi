@@ -33,7 +33,7 @@ internal fun resolveDrapeNight(
     when (mode) {
         DrapeDayNight.SYSTEM -> systemNight
         DrapeDayNight.AUTO_SUN ->
-            if (gpsLat != 0.0 || gpsLon != 0.0) {
+            if (isValidGpsFix(gpsLat, gpsLon)) {
                 !isDayAt(gpsLat, gpsLon, utcSeconds)
             } else {
                 // CoMaps ThemeSwitcher: day when hour is strictly between 6 and 18.

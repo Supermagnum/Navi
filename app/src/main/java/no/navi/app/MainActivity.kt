@@ -1812,8 +1812,8 @@ private fun NaviMapScreen(configurationRevision: Int = 0) {
     fun refreshCatUi() {
         if (catUi.backend == MapHudPrefs.CAT_BACKEND_BENSHI) refreshBenshiDevices()
         val status = uniffi.navi.catPluginStatusJson()
-        val lat = mapState.gpsLat.takeIf { it.isFinite() && it != 0.0 } ?: mapState.startLat
-        val lon = mapState.gpsLon.takeIf { it.isFinite() && it != 0.0 } ?: mapState.startLon
+        val lat = mapState.gpsLat.takeIf { isValidGpsFix(mapState.gpsLat, mapState.gpsLon) } ?: mapState.startLat
+        val lon = mapState.gpsLon.takeIf { isValidGpsFix(mapState.gpsLat, mapState.gpsLon) } ?: mapState.startLon
         if (lat.isFinite() && lon.isFinite()) {
             uniffi.navi.catPluginSetPosition(lat, lon)
         }
@@ -2828,7 +2828,7 @@ private fun NaviMapScreen(configurationRevision: Int = 0) {
         lon: Double,
     ) {
         if (NaviMapTestHooks.gpsAltitudeM != null) return
-        if (lat == 0.0 && lon == 0.0) return
+        if (!isValidGpsFix(lat, lon)) return
         if (!demSampleInFlight.compareAndSet(false, true)) return
         val elevPath = File(dataDir, "elevation").absolutePath
         scope.launch {
@@ -3113,7 +3113,7 @@ private fun NaviMapScreen(configurationRevision: Int = 0) {
             ),
         )
         offRouteCoordinator.reset()
-        val hasFix = mapState.gpsLat != 0.0 || mapState.gpsLon != 0.0
+        val hasFix = isValidGpsFix(mapState.gpsLat, mapState.gpsLon)
         val startToGpsM =
             if (hasFix) {
                 haversineMApprox(mapState.gpsLat, mapState.gpsLon, startLatFix, startLonFix)
@@ -3328,8 +3328,7 @@ private fun NaviMapScreen(configurationRevision: Int = 0) {
                     (
                         mapState.polyline.isNotBlank() &&
                             routeSamples.size >= 2 &&
-                            mapState.gpsLat.isFinite() &&
-                            mapState.gpsLat != 0.0
+                            isValidGpsFix(mapState.gpsLat, mapState.gpsLon)
                     )
             if (datexPluginEnabled &&
                 navigatingOrSim &&
@@ -3346,7 +3345,7 @@ private fun NaviMapScreen(configurationRevision: Int = 0) {
                 if (fresh.isNotEmpty()) {
                     val la = mapState.gpsLat
                     val lo = mapState.gpsLon
-                    if (la.isFinite() && lo.isFinite() && la != 0.0) {
+                    if (isValidGpsFix(la, lo)) {
                         NaviMapTestHooks.datexAutoRerouteBlockIds =
                             (seen + fresh).joinToString(",")
                         android.util.Log.i(
@@ -3384,12 +3383,12 @@ private fun NaviMapScreen(configurationRevision: Int = 0) {
             if (!poiLookaheadEnabled) break
             if (weatherAppActive) {
                 val lat =
-                    mapState.gpsLat.takeIf { it != 0.0 }
-                        ?: mapState.startLat.takeIf { it != 0.0 }
+                    mapState.gpsLat.takeIf { isValidGpsFix(mapState.gpsLat, mapState.gpsLon) }
+                        ?: mapState.startLat.takeIf { it.isFinite() && it != 0.0 }
                         ?: (mapState.cameraLat ?: 0.0)
                 val lon =
-                    mapState.gpsLon.takeIf { mapState.gpsLat != 0.0 }
-                        ?: mapState.startLon.takeIf { mapState.startLat != 0.0 }
+                    mapState.gpsLon.takeIf { isValidGpsFix(mapState.gpsLat, mapState.gpsLon) }
+                        ?: mapState.startLon.takeIf { mapState.startLat.isFinite() && mapState.startLat != 0.0 }
                         ?: (mapState.cameraLon ?: 0.0)
                 val heading =
                     NaviMapTestHooks.gpsBearingDeg
@@ -3466,7 +3465,7 @@ private fun NaviMapScreen(configurationRevision: Int = 0) {
         // GC under low free RAM). Use cheap HUD geometry instead.
         val lat = mapState.gpsLat
         val lon = mapState.gpsLon
-        if (lat == 0.0 && lon == 0.0) return@LaunchedEffect
+        if (!isValidGpsFix(lat, lon)) return@LaunchedEffect
         if (catPluginEnabled &&
             MapHudPrefs.loadCatNetworkChoice(context) != MapHudPrefs.CAT_NETWORK_OFF
         ) {
@@ -3517,7 +3516,7 @@ private fun NaviMapScreen(configurationRevision: Int = 0) {
             if (!wasReady && CountryPolysWarm.isReady()) {
                 val lat = NaviMapTestHooks.lastGpsLat
                 val lon = NaviMapTestHooks.lastGpsLon
-                if (lat != 0.0 || lon != 0.0) {
+                if (isValidGpsFix(lat, lon)) {
                     val loc =
                         android.location.Location("navi-country-polys-warm").apply {
                             latitude = lat
@@ -3859,6 +3858,7 @@ private fun NaviMapScreen(configurationRevision: Int = 0) {
                                                     .language
                                                     .ifBlank { "nb" },
                                             bikeWetland = false,
+                                            ecoEnabled = ecoForPlan,
                                             avoidTunnels =
                                                 AvoidTunnelsUi.effectiveAvoidTunnels(
                                                     profile,
@@ -4092,8 +4092,8 @@ private fun NaviMapScreen(configurationRevision: Int = 0) {
                     )
             }
         MapHudPrefs.saveGeofabrikPath(context, packPath)
-        val gpsLat = mapState.gpsLat.takeIf { it != 0.0 }
-        val gpsLon = mapState.gpsLon.takeIf { mapState.gpsLat != 0.0 }
+        val gpsLat = mapState.gpsLat.takeIf { isValidGpsFix(mapState.gpsLat, mapState.gpsLon) }
+        val gpsLon = mapState.gpsLon.takeIf { isValidGpsFix(mapState.gpsLat, mapState.gpsLon) }
         RegionDownloadBackground.ensureStarted(
             context,
             dataDir,
@@ -5673,6 +5673,7 @@ private fun NaviMapScreen(configurationRevision: Int = 0) {
 
         fun applyFix(locIn: Location?) {
             if (locIn == null) return
+            if (!isValidGpsFix(locIn.latitude, locIn.longitude)) return
             val rawLoc = locIn
             var diagSnap: RouteProgressSnapshot? = null
             var diagOffAction = "none"
@@ -5731,7 +5732,7 @@ private fun NaviMapScreen(configurationRevision: Int = 0) {
 
             val provider = loc.provider.orEmpty()
             // Always update map GPS mark from a valid fix.
-            if (loc.latitude != 0.0 || loc.longitude != 0.0) {
+            if (isValidGpsFix(loc.latitude, loc.longitude)) {
                 // The CoMaps drape draws the position puck and follows it natively.
                 if (!positionLost) ComapsDrape.pushLocation(loc)
                 NaviMapTestHooks.lastGpsProvider = provider
@@ -5765,12 +5766,14 @@ private fun NaviMapScreen(configurationRevision: Int = 0) {
                     NaviMapTestHooks.lastGpsSpeedKmh = speedKmh
                 }
                 val acc = if (loc.hasAccuracy()) loc.accuracy else null
+                val hadFix = isValidGpsFix(mapState.gpsLat, mapState.gpsLon)
                 val moved =
-                    kotlin.math.hypot(
-                        loc.latitude - mapState.gpsLat,
-                        loc.longitude - mapState.gpsLon,
-                    ) > 1e-6
-                if (moved || mapState.gpsLat == 0.0) {
+                    hadFix &&
+                        kotlin.math.hypot(
+                            loc.latitude - mapState.gpsLat,
+                            loc.longitude - mapState.gpsLon,
+                        ) > 1e-6
+                if (moved || !hadFix) {
                     NaviMapTestHooks.lastGpsLat = loc.latitude
                     NaviMapTestHooks.lastGpsLon = loc.longitude
                     mapState =
@@ -6479,7 +6482,7 @@ private fun NaviMapScreen(configurationRevision: Int = 0) {
             }
             // Location diagnostics (off by default). The branch is a single
             // volatile read while disabled; JSON and disk I/O run only when on.
-            if (LocationDiagnostics.isEnabled() && (loc.latitude != 0.0 || loc.longitude != 0.0)) {
+            if (LocationDiagnostics.isEnabled() && isValidGpsFix(loc.latitude, loc.longitude)) {
                 LocationDiagnostics.logDisplayed(
                     raw = rawLoc,
                     shown = loc,
@@ -6497,7 +6500,7 @@ private fun NaviMapScreen(configurationRevision: Int = 0) {
             }
             // Diagnostic GPS (rate-limited in DiagnosticLog). Log before altitude
             // early-returns so a DEM/GPS alt skip does not skip the GPS line.
-            if (loc.latitude != 0.0 || loc.longitude != 0.0) {
+            if (isValidGpsFix(loc.latitude, loc.longitude)) {
                 val sats =
                     loc.extras
                         ?.getInt("satellites", -1)
@@ -6735,7 +6738,7 @@ private fun NaviMapScreen(configurationRevision: Int = 0) {
                         }
                         if (NaviMapTestHooks.requestRecenterGps && !NaviMapTestHooks.disableGpsFollow) {
                             NaviMapTestHooks.requestRecenterGps = false
-                            if (mapState.gpsLat != 0.0 || mapState.gpsLon != 0.0) {
+                            if (isValidGpsFix(mapState.gpsLat, mapState.gpsLon)) {
                                 mapState =
                                     mapState.copy(
                                         followGps = true,
@@ -6796,10 +6799,10 @@ private fun NaviMapScreen(configurationRevision: Int = 0) {
                         if (NaviMapTestHooks.requestRerouteFromCurrent) {
                             NaviMapTestHooks.requestRerouteFromCurrent = false
                             val la =
-                                mapState.gpsLat.takeIf { it.isFinite() && it != 0.0 }
+                                mapState.gpsLat.takeIf { isValidGpsFix(mapState.gpsLat, mapState.gpsLon) }
                                     ?: routeSamples.firstOrNull()?.lat
                             val lo =
-                                mapState.gpsLon.takeIf { it.isFinite() && it != 0.0 }
+                                mapState.gpsLon.takeIf { isValidGpsFix(mapState.gpsLat, mapState.gpsLon) }
                                     ?: routeSamples.firstOrNull()?.lon
                             if (la != null && lo != null) {
                                 startRerouteFromCurrent(la, lo)
@@ -7249,6 +7252,7 @@ private fun NaviMapScreen(configurationRevision: Int = 0) {
          */
         fromFollowsGpsHit: Boolean = false,
     ) {
+        if (!hit.lat.isFinite() || !hit.lon.isFinite()) return
         val move = searchHitMapMove(hit)
         val label = move.name
         val (street, house, post) = parseAddressDisplayLines(combined = hit.name)
@@ -7851,8 +7855,12 @@ private fun NaviMapScreen(configurationRevision: Int = 0) {
             DrapeMapterhornHillshadeOverlay(
                 dataDir = dataDir,
                 enabled = driveHud.optIn3d,
-                cameraLat = mapState.cameraLat ?: mapState.gpsLat.takeIf { it != 0.0 },
-                cameraLon = mapState.cameraLon ?: mapState.gpsLon.takeIf { mapState.gpsLat != 0.0 },
+                cameraLat =
+                    mapState.cameraLat?.takeIf { it.isFinite() }
+                        ?: mapState.gpsLat.takeIf { isValidGpsFix(mapState.gpsLat, mapState.gpsLon) },
+                cameraLon =
+                    mapState.cameraLon?.takeIf { it.isFinite() }
+                        ?: mapState.gpsLon.takeIf { isValidGpsFix(mapState.gpsLat, mapState.gpsLon) },
                 cameraZoom = mapState.cameraZoom,
                 cameraBearing = mapState.cameraBearing,
                 onMissingDem = {
@@ -9139,7 +9147,7 @@ private fun NaviMapScreen(configurationRevision: Int = 0) {
                                     TextButton(
                                         onClick = {
                                             val hasDeviceFix =
-                                                mapState.gpsLat != 0.0 || mapState.gpsLon != 0.0
+                                                isValidGpsFix(mapState.gpsLat, mapState.gpsLon)
                                             if (!hasDeviceFix) {
                                                 status = "GPS unavailable"
                                                 return@TextButton
@@ -10493,7 +10501,7 @@ private fun NaviMapScreen(configurationRevision: Int = 0) {
                     GpxImport.hidePanel()
                 },
                 onRouteToStart = { line ->
-                    val gpsKnown = mapState.gpsLat != 0.0 || mapState.gpsLon != 0.0
+                    val gpsKnown = isValidGpsFix(mapState.gpsLat, mapState.gpsLon)
                     val target = Waypoint(name = line.name + " (start)", lat = line.latlon[0], lon = line.latlon[1])
                     if (!gpsKnown) {
                         val msg = "No position yet: set a start, then plan to ${target.name}"
@@ -10662,7 +10670,7 @@ private fun NaviMapScreen(configurationRevision: Int = 0) {
                                     longTripPackVolumes = NaviStorageVolumes.listPickerOptions(context)
                                     val wps =
                                         buildList {
-                                            if (mapState.gpsLat != 0.0 || mapState.gpsLon != 0.0) {
+                                            if (isValidGpsFix(mapState.gpsLat, mapState.gpsLon)) {
                                                 add(mapState.gpsLat to mapState.gpsLon)
                                             } else if (mapState.startLat != 0.0 || mapState.startLon != 0.0) {
                                                 add(mapState.startLat to mapState.startLon)
@@ -11659,11 +11667,11 @@ private fun NaviMapScreen(configurationRevision: Int = 0) {
                     routePlanned = mapState.polyline.isNotBlank(),
                     showRecenter =
                         !mapState.followGps &&
-                            (mapState.gpsLat != 0.0 || mapState.gpsLon != 0.0),
+                            (isValidGpsFix(mapState.gpsLat, mapState.gpsLon)),
                     onZoomIn = {
                         val z = (mapState.cameraZoom ?: 12.0) + 1.0
                         val next = z.coerceAtMost(20.0)
-                        val hasGps = mapState.gpsLat != 0.0 || mapState.gpsLon != 0.0
+                        val hasGps = isValidGpsFix(mapState.gpsLat, mapState.gpsLon)
                         mapState =
                             if (mapState.followGps && hasGps) {
                                 mapState.copy(
@@ -11680,7 +11688,7 @@ private fun NaviMapScreen(configurationRevision: Int = 0) {
                     onZoomOut = {
                         val z = (mapState.cameraZoom ?: 12.0) - 1.0
                         val next = z.coerceAtLeast(3.0)
-                        val hasGps = mapState.gpsLat != 0.0 || mapState.gpsLon != 0.0
+                        val hasGps = isValidGpsFix(mapState.gpsLat, mapState.gpsLon)
                         mapState =
                             if (mapState.followGps && hasGps) {
                                 mapState.copy(
@@ -11694,7 +11702,7 @@ private fun NaviMapScreen(configurationRevision: Int = 0) {
                         NaviMapTestHooks.lastCameraZoom = next
                     },
                     onRecenter = {
-                        val hasGps = mapState.gpsLat != 0.0 || mapState.gpsLon != 0.0
+                        val hasGps = isValidGpsFix(mapState.gpsLat, mapState.gpsLon)
                         if (!hasGps) return@BottomDriveHud
                         mapState =
                             mapState.copy(
@@ -11995,7 +12003,7 @@ private fun NaviMapScreen(configurationRevision: Int = 0) {
                             longTripPackVolumes = NaviStorageVolumes.listPickerOptions(context)
                             val wps =
                                 buildList {
-                                    if (mapState.gpsLat != 0.0 || mapState.gpsLon != 0.0) {
+                                    if (isValidGpsFix(mapState.gpsLat, mapState.gpsLon)) {
                                         add(mapState.gpsLat to mapState.gpsLon)
                                     } else if (mapState.startLat != 0.0 || mapState.startLon != 0.0) {
                                         add(mapState.startLat to mapState.startLon)
@@ -13139,7 +13147,7 @@ private fun CorridorMapView(
         waypointMarks = wps
 
         gpsMark =
-            if (latest.gpsLat != 0.0 || latest.gpsLon != 0.0) {
+            if (isValidGpsFix(latest.gpsLat, latest.gpsLon)) {
                 val screen = map.projection.toScreenLocation(LatLng(latest.gpsLat, latest.gpsLon))
                 GpsOverlayMark(screen.x.toFloat(), screen.y.toFloat())
             } else {
@@ -13714,12 +13722,12 @@ private fun CorridorMapView(
                     }
                     val fallbackLat =
                         when {
-                            latest.gpsLat != 0.0 || latest.gpsLon != 0.0 -> latest.gpsLat
+                            isValidGpsFix(latest.gpsLat, latest.gpsLon) -> latest.gpsLat
                             else -> 61.2
                         }
                     val fallbackLon =
                         when {
-                            latest.gpsLat != 0.0 || latest.gpsLon != 0.0 -> latest.gpsLon
+                            isValidGpsFix(latest.gpsLat, latest.gpsLon) -> latest.gpsLon
                             else -> 10.7
                         }
                     val pos =
@@ -13786,10 +13794,13 @@ private fun CorridorMapView(
                 when {
                     !NaviMapTestHooks.disableGpsFollow &&
                         latest.followGps &&
-                        (latest.gpsLat != 0.0 || latest.gpsLon != 0.0) -> {
+                        isValidGpsFix(latest.gpsLat, latest.gpsLon) -> {
                         builder.target(LatLng(latest.gpsLat, latest.gpsLon))
                     }
-                    latest.cameraLat != null && latest.cameraLon != null -> {
+                    latest.cameraLat != null &&
+                        latest.cameraLon != null &&
+                        latest.cameraLat.isFinite() &&
+                        latest.cameraLon.isFinite() -> {
                         builder.target(LatLng(latest.cameraLat, latest.cameraLon))
                     }
                     // else: keep MapLibre's current target (user-panned view)
@@ -14233,7 +14244,7 @@ private fun applyRouteToStyle(
 
     // Current GPS / device position (dot only; no text label).
     // Estimated (IMU DR) = amber; position lost = grey; GNSS = blue.
-    if (state.gpsLat != 0.0 || state.gpsLon != 0.0) {
+    if (isValidGpsFix(state.gpsLat, state.gpsLon)) {
         val gpsFeature = Feature.fromGeometry(Point.fromLngLat(state.gpsLon, state.gpsLat))
         val gpsCollection = FeatureCollection.fromFeature(gpsFeature)
         val (dotColor, ringColor) =

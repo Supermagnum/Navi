@@ -167,7 +167,10 @@ object ComapsDrapeBootstrap : ComapsDrape.Backend {
         level: Double,
         bearingDeg: Double,
         animated: Boolean,
-    ) = NaviDrape.nativeSetCamera(lat, lon, level, bearingDeg, animated)
+    ) {
+        if (!lat.isFinite() || !lon.isFinite()) return
+        NaviDrape.nativeSetCamera(lat, lon, level, bearingDeg, animated)
+    }
 
     override fun camera(): ComapsDrape.Camera? {
         if (!Map.isEngineCreated()) return null

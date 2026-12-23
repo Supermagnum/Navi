@@ -1,0 +1,36 @@
+--- a/android/sdk/src/main/cpp/navi/navi_drape.cpp
++++ b/android/sdk/src/main/cpp/navi/navi_drape.cpp
+@@ -33,6 +33,7 @@
+ #include "base/logging.hpp"
+ #include "defines.hpp"
+ #include <cstring>
++#include <cstdint>
+ 
+ #include <algorithm>
+ #include <cmath>
+@@ -47,6 +48,16 @@
+ 
+ double ToRad(double deg) { return deg * math::pi / 180.0; }
+ double ToDeg(double rad) { return rad * 180.0 / math::pi; }
++
++// CoMaps compiles with -ffast-math, so std::isfinite can be folded away.
++// Inspect IEEE-754 exponent bits instead.
++bool FiniteCoord(double v)
++{
++  std::uint64_t bits = 0;
++  static_assert(sizeof(bits) == sizeof(v), "IEEE-754 binary64 required");
++  std::memcpy(&bits, &v, sizeof(bits));
++  return ((bits >> 52) & 0x7FFull) != 0x7FFull;
++}
+ }  // namespace
+ 
+ extern "C"
+@@ -63,6 +74,8 @@
+   auto engine = f->GetDrapeEngine();
+   if (!engine)
+     return;
++  if (!FiniteCoord(lat) || !FiniteCoord(lon))
++    return;
+   ScreenBase const & screen = f->GetCurrentModelView();
+   m2::RectD const px = screen.PixelRectIn3d();
+   if (px.SizeX() <= 0.0 || px.SizeY() <= 0.0)
