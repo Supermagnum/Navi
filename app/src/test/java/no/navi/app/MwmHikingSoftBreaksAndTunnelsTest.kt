@@ -9,11 +9,17 @@ import uniffi.navi.TravelProfile
 
 class MwmHikingSoftBreaksAndTunnelsTest {
     @Test
-    fun hikingAndBicycleUseSoftBreaks() {
-        assertTrue(MwmProductionPlanner.usesSoftBreaks(TravelProfile.HIKING))
-        assertTrue(MwmProductionPlanner.usesSoftBreaks(TravelProfile.BICYCLE))
-        assertTrue(MwmProductionPlanner.usesSoftBreaks(TravelProfile.CAR))
-        assertTrue(!MwmProductionPlanner.usesSoftBreaks(TravelProfile.TRUCK))
+    fun everyTravelProfileUsesSoftBreaks() {
+        val missing =
+            TravelProfile.entries.filter { profile ->
+                !MwmProductionPlanner.usesSoftBreaks(profile)
+            }
+        assertTrue(
+            "MWM soft-break spacing must include every travel profile, missing=$missing",
+            missing.isEmpty(),
+        )
+        assertTrue(MwmProductionPlanner.usesSoftBreaks(TravelProfile.TRUCK))
+        assertTrue(MwmProductionPlanner.usesSoftBreaks(TravelProfile.TRUCK_ELECTRIC))
     }
 
     @Test

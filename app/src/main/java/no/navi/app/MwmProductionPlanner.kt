@@ -25,6 +25,7 @@ import uniffi.navi.comapsSessionSetTurnsLocale
 import uniffi.navi.comapsSessionSetVehicle
 import uniffi.navi.datexRefreshJson
 import uniffi.navi.loadCarRestSettings
+import uniffi.navi.loadTruckRestSettings
 import uniffi.navi.loadVehicleLimits
 import uniffi.navi.poiLookaheadIngestFromJson
 import uniffi.navi.setMwmProductionPlannerActive
@@ -2190,7 +2191,8 @@ object MwmProductionPlanner {
         if (samples.size < 2) {
             return "[]" to "rest_place_count=0\nchunked_soft_breaks=no_samples\n"
         }
-        val (intervalKm, intervalH, icon, kind) = softBreakSpacing(dataDir, profile, distanceKm, etaMinutes)
+        val (intervalKm, intervalH, icon, kind) =
+            softBreakSpacing(dataDir, profile, distanceKm, etaMinutes)
         val breaks = JSONArray()
         var next = intervalKm
         while (next < distanceKm - 0.5) {
@@ -2221,7 +2223,8 @@ object MwmProductionPlanner {
     }
 
     /**
-     * Motor soft breaks (~1.5 h). Hiking uses Scandinavian rast spacing
+     * Motor soft breaks (~1.5 h). Truck uses EC 561 mandatory-break spacing
+     * (default 4.5 h). Hiking uses Scandinavian rast spacing
      * ([HIKING_MAIN_BREAK_KM]); bicycle a longer cycling rast.
      */
     private fun softBreakSpacing(
@@ -2243,7 +2246,22 @@ object MwmProductionPlanner {
                 val speedKmh = (distanceKm / etaH).coerceAtLeast(1.0)
                 return SoftBreakSpacing(intervalKm, intervalKm / speedKmh, "picnic", "rest")
             }
-            else -> {
+            TravelProfile.TRUCK, TravelProfile.TRUCK_ELECTRIC -> {
+                val rest =
+                    runCatching { loadTruckRestSettings(dataDir.absolutePath) }.getOrNull()
+                val intervalH =
+                    (rest?.mandatoryBreakAfterHours ?: 4.5).coerceIn(1.0, 6.0)
+                val etaH = (etaMinutes / 60.0).coerceAtLeast(1e-6)
+                val speedKmh = (distanceKm / etaH).coerceAtLeast(1.0)
+                val intervalKm = (speedKmh * intervalH).coerceAtLeast(1.0)
+                return SoftBreakSpacing(intervalKm, intervalH, "fuel", "amenity")
+            }
+            TravelProfile.CAR,
+            TravelProfile.CAR_ELECTRIC,
+            TravelProfile.MOTORCYCLE,
+            TravelProfile.MOTORCYCLE_ELECTRIC,
+            TravelProfile.MOBILE_HOME,
+            -> {
                 val rest =
                     runCatching { loadCarRestSettings(dataDir.absolutePath) }.getOrNull()
                 val hudIntervalH =
@@ -2278,6 +2296,8 @@ object MwmProductionPlanner {
         when (profile) {
             TravelProfile.CAR,
             TravelProfile.CAR_ELECTRIC,
+            TravelProfile.TRUCK,
+            TravelProfile.TRUCK_ELECTRIC,
             TravelProfile.MOTORCYCLE,
             TravelProfile.MOTORCYCLE_ELECTRIC,
             TravelProfile.MOBILE_HOME,
@@ -2285,7 +2305,6 @@ object MwmProductionPlanner {
             TravelProfile.BICYCLE,
             TravelProfile.BICYCLE_ELECTRIC,
             -> true
-            else -> false
         }
 
     private fun seedAttractionsFromComaps(

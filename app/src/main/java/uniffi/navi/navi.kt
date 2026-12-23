@@ -1397,6 +1397,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_navi_checksum_func_comaps_leaf_for_point(
     ): Int
+    external fun uniffi_navi_checksum_func_comaps_leaf_vehicle_limits_coverage(
+    ): Int
     external fun uniffi_navi_checksum_func_comaps_leaves_missing_vehicle_limits(
     ): Int
     external fun uniffi_navi_checksum_func_comaps_native_available(
@@ -2186,6 +2188,8 @@ internal object UniffiLib {
     external fun uniffi_navi_fn_func_comaps_category_query(`key`: RustBuffer.ByValue,`locale`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_navi_fn_func_comaps_leaf_for_point(`lat`: Double,`lon`: Double,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_navi_fn_func_comaps_leaf_vehicle_limits_coverage(`leafId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_navi_fn_func_comaps_leaves_missing_vehicle_limits(`leafIds`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
@@ -3268,6 +3272,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_navi_checksum_func_comaps_leaf_for_point() and 0xFFFF) != 37850) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_navi_checksum_func_comaps_leaf_vehicle_limits_coverage() and 0xFFFF) != 42558) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_navi_checksum_func_comaps_leaves_missing_vehicle_limits() and 0xFFFF) != 12375) {
@@ -8033,6 +8040,59 @@ public object FfiConverterTypeFfiVehicleLimits: FfiConverterRustBuffer<FfiVehicl
 
 
 /**
+ * VL01 coverage from the loaded leaf sidecar. Used when the catalog omits
+ * `vehicle_limits_coverage`. Native zstd is already in `libnavi`; this does not
+ * depend on the Android-unavailable zstd-jni shared library.
+ */
+data class FfiVehicleLimitsCoverage (
+    var `matchRate`: kotlin.Double
+    , 
+    var `mapRelease`: kotlin.String?
+    , 
+    var `taggedWays`: kotlin.UInt
+    , 
+    var `matchedWays`: kotlin.UInt
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFfiVehicleLimitsCoverage: FfiConverterRustBuffer<FfiVehicleLimitsCoverage> {
+    override fun read(buf: ByteBuffer): FfiVehicleLimitsCoverage {
+        return FfiVehicleLimitsCoverage(
+            FfiConverterDouble.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterUInt.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: FfiVehicleLimitsCoverage) = (
+            FfiConverterDouble.allocationSize(value.`matchRate`) +
+            FfiConverterOptionalString.allocationSize(value.`mapRelease`) +
+            FfiConverterUInt.allocationSize(value.`taggedWays`) +
+            FfiConverterUInt.allocationSize(value.`matchedWays`)
+    )
+
+    override fun write(value: FfiVehicleLimitsCoverage, buf: ByteBuffer) {
+            FfiConverterDouble.write(value.`matchRate`, buf)
+            FfiConverterOptionalString.write(value.`mapRelease`, buf)
+            FfiConverterUInt.write(value.`taggedWays`, buf)
+            FfiConverterUInt.write(value.`matchedWays`, buf)
+    }
+}
+
+
+
+/**
  * One reading handed over by the Android `SensorManager` backend.
  */
 data class ImuSensorSample (
@@ -9134,6 +9194,38 @@ public object FfiConverterOptionalTypeFfiPmtilesJob: FfiConverterRustBuffer<FfiP
         } else {
             buf.put(1)
             FfiConverterTypeFfiPmtilesJob.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterOptionalTypeFfiVehicleLimitsCoverage: FfiConverterRustBuffer<FfiVehicleLimitsCoverage?> {
+    override fun read(buf: ByteBuffer): FfiVehicleLimitsCoverage? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeFfiVehicleLimitsCoverage.read(buf)
+    }
+
+    override fun allocationSize(value: FfiVehicleLimitsCoverage?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeFfiVehicleLimitsCoverage.allocationSize(value)
+        }
+    }
+
+    override fun write(value: FfiVehicleLimitsCoverage?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeFfiVehicleLimitsCoverage.write(value, buf)
         }
     }
 }
@@ -13926,6 +14018,17 @@ public object FfiConverterSequenceSequenceOptionalString: FfiConverterRustBuffer
         
         FfiConverterDouble.lower(`lat`),
         FfiConverterDouble.lower(`lon`),_status)
+}
+    )
+    }
+    
+ fun `comapsLeafVehicleLimitsCoverage`(`leafId`: kotlin.String): FfiVehicleLimitsCoverage? {
+            return FfiConverterOptionalTypeFfiVehicleLimitsCoverage.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_navi_fn_func_comaps_leaf_vehicle_limits_coverage(
+    
+        
+        FfiConverterString.lower(`leafId`),_status)
 }
     )
     }

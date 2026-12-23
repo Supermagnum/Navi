@@ -332,6 +332,23 @@ pub fn leaves_missing_vehicle_limits(leaf_ids: &[String]) -> Vec<String> {
     }
 }
 
+/// VL01 match rate and map release for a loaded leaf sidecar.
+///
+/// Without `comaps-native`, or when the sidecar is not loaded, returns `None`.
+pub fn leaf_vehicle_limits_coverage(
+    leaf_id: &str,
+) -> Option<crate::mwm::sidecar::VehicleLimitsCoverage> {
+    #[cfg(feature = "comaps-native")]
+    {
+        ffi::leaf_vehicle_limits_coverage(leaf_id)
+    }
+    #[cfg(not(feature = "comaps-native"))]
+    {
+        let _ = leaf_id;
+        None
+    }
+}
+
 impl Drop for ComapsRouter {
     fn drop(&mut self) {
         #[cfg(feature = "comaps-native")]
@@ -491,6 +508,19 @@ mod ffi {
             }
         }
         missing
+    }
+
+    pub fn leaf_vehicle_limits_coverage(
+        leaf_id: &str,
+    ) -> Option<crate::mwm::sidecar::VehicleLimitsCoverage> {
+        if leaf_id.is_empty() {
+            return None;
+        }
+        let Ok(guard) = sidecars().lock() else {
+            return None;
+        };
+        let (_, reader) = guard.iter().find(|(leaf, _)| leaf == leaf_id)?;
+        reader.vehicle_limits_coverage().ok().flatten()
     }
 
     /// CoMaps country (leaf) id containing the point (`Some("")` = outside every country).

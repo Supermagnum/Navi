@@ -365,6 +365,32 @@ pub fn comaps_leaves_missing_vehicle_limits(leaf_ids: Vec<String>) -> Vec<String
     driver_break_core::mwm::leaves_missing_vehicle_limits(&leaf_ids)
 }
 
+/// VL01 coverage from the loaded leaf sidecar. Used when the catalog omits
+/// `vehicle_limits_coverage`. Native zstd is already in `libnavi`; this does not
+/// depend on the Android-unavailable zstd-jni shared library.
+#[derive(uniffi::Record, Debug, Clone)]
+pub struct FfiVehicleLimitsCoverage {
+    pub match_rate: f64,
+    pub map_release: Option<String>,
+    pub tagged_ways: u32,
+    pub matched_ways: u32,
+}
+
+#[uniffi::export]
+pub fn comaps_leaf_vehicle_limits_coverage(leaf_id: String) -> Option<FfiVehicleLimitsCoverage> {
+    let cov = driver_break_core::mwm::leaf_vehicle_limits_coverage(&leaf_id)?;
+    Some(FfiVehicleLimitsCoverage {
+        match_rate: cov.match_rate(),
+        map_release: if cov.map_release.is_empty() {
+            None
+        } else {
+            Some(cov.map_release)
+        },
+        tagged_ways: cov.tagged_ways,
+        matched_ways: cov.matched_ways,
+    })
+}
+
 #[uniffi::export]
 pub fn comaps_session_close() {
     if let Ok(mut g) = SESSION.lock() {

@@ -163,6 +163,66 @@ mod golden {
     }
 
     #[test]
+    fn vehicle_limits_norway_sweden_germany_country_rules() {
+        let norway = SidecarReader::open_bytes(include_bytes!(
+            "../../tests/fixtures/mwm/vehicle-limits/Norway_Hedmark.navi-sidecar.v1.zst"
+        ))
+        .unwrap();
+        let sweden = SidecarReader::open_bytes(include_bytes!(
+            "../../tests/fixtures/mwm/vehicle-limits/Sweden_Sodra_Gotaland.navi-sidecar.v1.zst"
+        ))
+        .unwrap();
+        let germany = SidecarReader::open_bytes(include_bytes!(
+            "../../tests/fixtures/mwm/vehicle-limits/Germany_Wesel.navi-sidecar.v1.zst"
+        ))
+        .unwrap();
+
+        let no_cov = norway
+            .vehicle_limits_coverage()
+            .unwrap()
+            .expect("norway coverage");
+        let se_cov = sweden
+            .vehicle_limits_coverage()
+            .unwrap()
+            .expect("sweden coverage");
+        let de_cov = germany
+            .vehicle_limits_coverage()
+            .unwrap()
+            .expect("germany coverage");
+        assert!(no_cov.match_rate() + f64::EPSILON >= 0.90);
+        assert!(se_cov.match_rate() + f64::EPSILON >= 0.90);
+        assert!(de_cov.match_rate() + f64::EPSILON >= 0.90);
+        assert_eq!(no_cov.map_release, "261213");
+        assert_eq!(se_cov.map_release, "261213");
+        assert_eq!(de_cov.map_release, "261213");
+
+        let no_recs = norway.vehicle_limit_records().unwrap();
+        let se_recs = sweden.vehicle_limit_records().unwrap();
+        let de_recs = germany.vehicle_limit_records().unwrap();
+        let no_axle = no_recs.iter().filter(|r| r.max_axleload_10kg > 0).count();
+        let se_weight = se_recs.iter().filter(|r| r.max_weight_10kg > 0).count();
+        let se_bogie = se_recs.iter().filter(|r| r.max_bogie_10kg > 0).count();
+        let de_height = de_recs.iter().filter(|r| r.max_height_cm > 0).count();
+        let de_width = de_recs.iter().filter(|r| r.max_width_cm > 0).count();
+        let de_axle = de_recs.iter().filter(|r| r.max_axleload_10kg > 0).count();
+        // Norway posted limits are dominated by axle / bruksklasse tags.
+        assert!(no_axle > 0, "Norway Hedmark should carry axle-load limits");
+        // Sweden BK classes encode as maxweight, with bogie on some segments.
+        assert!(
+            se_weight > 0,
+            "Sweden Sodra Gotaland should carry maxweight"
+        );
+        assert!(
+            se_bogie > 0,
+            "Sweden Sodra Gotaland should carry bogie limits"
+        );
+        // Germany commonly posts height and width; this Wesel leaf has no axle tags.
+        assert!(de_height > 0, "Germany Wesel should carry maxheight");
+        assert!(de_width > 0, "Germany Wesel should carry maxwidth");
+        assert_eq!(de_axle, 0, "Germany Wesel fixture has no axle-load tags");
+    }
+
+    #[test]
     fn unsupported_format_version_rejected() {
         let mut logical = zstd::stream::decode_all(
             encode_test_sidecar_zstd("t", "s", [0; 32], 1, &[], &[], &[], "{}")

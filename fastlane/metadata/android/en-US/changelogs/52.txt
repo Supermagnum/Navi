@@ -1,0 +1,1 @@
+Include truck and every other travel profile in MWM rest-stop spacing, and report vehicle-limit coverage from installed map sidecars when the catalog omits it.

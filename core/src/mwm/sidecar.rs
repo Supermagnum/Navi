@@ -295,6 +295,7 @@ pub struct SidecarReader {
     boardwalk: Mutex<Option<Vec<BoardwalkRecord>>>,
     elevation: Mutex<Option<ElevationIndex>>,
     vehicle_limits: Mutex<Option<Vec<VehicleLimitRecord>>>,
+    vehicle_limits_coverage: Mutex<Option<VehicleLimitsCoverage>>,
     attribution: Mutex<Option<String>>,
 }
 
@@ -376,6 +377,7 @@ impl SidecarReader {
             boardwalk: Mutex::new(None),
             elevation: Mutex::new(None),
             vehicle_limits: Mutex::new(None),
+            vehicle_limits_coverage: Mutex::new(None),
             attribution: Mutex::new(None),
         })
     }
@@ -441,6 +443,15 @@ impl SidecarReader {
             .unwrap()
             .clone()
             .unwrap_or_default())
+    }
+
+    /// VL01 coverage header when the sidecar has a `vehicle_limits` section.
+    pub fn vehicle_limits_coverage(&self) -> Result<Option<VehicleLimitsCoverage>, SidecarError> {
+        if !self.has_vehicle_limits_section() {
+            return Ok(None);
+        }
+        self.ensure_vehicle_limits()?;
+        Ok(self.vehicle_limits_coverage.lock().unwrap().clone())
     }
 
     /// Lookup by `(feature_id, segment_index)`. Applies to both travel directions.
@@ -603,10 +614,16 @@ impl SidecarReader {
             return Ok(());
         }
         match self.find_section(SECTION_VEHICLE_LIMITS) {
-            None => *g = Some(Vec::new()),
+            None => {
+                *g = Some(Vec::new());
+                *self.vehicle_limits_coverage.lock().unwrap() =
+                    Some(VehicleLimitsCoverage::default());
+            }
             Some(_) => {
                 let raw = self.load_section_body(SECTION_VEHICLE_LIMITS)?;
-                *g = Some(parse_vehicle_limits_body(&raw)?);
+                let (coverage, records) = parse_vehicle_limits_section(&raw)?;
+                *g = Some(records);
+                *self.vehicle_limits_coverage.lock().unwrap() = Some(coverage);
             }
         }
         drop(g);
@@ -652,6 +669,7 @@ impl SidecarReader {
             && self.boardwalk.lock().unwrap().is_some()
             && self.elevation.lock().unwrap().is_some()
             && self.vehicle_limits.lock().unwrap().is_some()
+            && self.vehicle_limits_coverage.lock().unwrap().is_some()
             && self.attribution.lock().unwrap().is_some();
         if !warm {
             return;
