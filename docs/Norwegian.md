@@ -63,6 +63,7 @@ trenger ikke skrive kode.
 3. [F-Droid](#f-droid)
 4. [Funksjoner](#funksjoner)
    - [Hva du må laste ned](#hva-du-må-laste-ned)
+   - [MWM-kart og PBF-reserve](#mwm-kart-og-pbf-reserve)
    - [Indeksering (bakgrunn etter nedlasting)](#indeksering-bakgrunn-etter-nedlasting)
    - [Når du forlater en nedlastet region](#når-du-forlater-en-nedlastet-region)
    - [Slik bruker du](#slik-bruker-du)
@@ -104,11 +105,10 @@ Den kan:
 - Vise et enkelt kart med rute, svinger og stedsnavn
 - Valgfrie høyde**kurver** og **bakkeskygge** fra Mapterhorn-terreng (uavhengige brytere)
 
-Kartbildet på skjermen tegnes med MapLibre. På nett kan det bruke OpenFreeMap
-Liberty-fliser; frakoblet brukes en nedlastet regional kartfil (Protomaps).
-Selve ruting bruker et eget OpenStreetMap-uttrekk du laster ned under
-**Tools** — det er «hjernen» som finner veier og stier, ikke bare det pene
-kartet.
+På gjeldende produktbygg kommer både kartbildet og ruting fra nedlastede
+**CoMaps / MWM**-blader. Geofabrik `.osm.pbf` er reservestien når MWM-kart
+ikke kan hentes. Klassisk MapLibre / Protomaps ligger fortsatt i treet for
+den reserven og for eldre bygg.
 
 Lisens: se `LICENSE` (GPL-3.0-or-later med mindre annet er angitt). Mange små
 ikoner kommer fra Navit (**GPL v2**); se [`icons.md`](icons.md).
@@ -138,9 +138,9 @@ Navi ligger på hovedindeksen til F-Droid som pakke **`no.navi.app`**.
   [verification.f-droid.org](https://verification.f-droid.org/packages/no.navi.app/)
 
 Bruk F-Droid-klienten når du kan. **Foreslått** versjon på pakkesiden kan
-ligge bak GitHub / `dev`-sideload: ved siste sjekk var indeksen og
-fdroiddata `master` fortsatt **0.3.30-beta** (`versionCode` **33**), mens
-`app/build.gradle.kts` på `dev`/`main` er **0.5.17-beta** (`versionCode`
+ligge bak GitHub-sideload: ved siste sjekk (2026-12-24) foreslo
+F-Droid-indeksen **0.5.13-beta** (`versionCode` **48**), mens
+`app/build.gradle.kts` på `main` er **0.5.17-beta** (`versionCode`
 **52**). Committet [`compiled/navi-release.apk`](../compiled/navi-release.apk)
 er oppdatert til å matche. Sideload-steg:
 [Installer en forhåndsbygd APK](#installer-en-forhåndsbygd-apk).
@@ -156,7 +156,8 @@ er oppdatert til å matche. Sideload-steg:
 | **Offisielle løyper** | For fottur/sykling kan du valgfritt foretrekke merkede langturer (av som standard). Vanlige stier fungerer fortsatt hvis merket løype har hull. | Ferdig |
 | **Sykkel-underlag** | Sykkel / elsykkel i Kjøre-innstillinger: **Road / Gravel / MTB**. Uegnede OSM-underlag og stier hard-filtreres etter at grafen er lastet (bygger ikke pakker på nytt). Standard er Gravel (trekking). | Ferdig |
 | **Motor-underlagspreferanse** | Bil, lastebil, bobil og motorsykkel: myk preferanse for gode kjørbare underlag (`surface` / `tracktype`) på snap-punkter og langs ruten; utaggede `highway=track` behandles forsiktig. Kun intern kostnad — ingen varsler i UI. Standard **Car**; **Offroad** / 4×4 slakker vektingen (config; ingen bryter i Kjøre-menyen ennå). | Ferdig |
-| **Grunnkart-POI-ikoner** | Frakoblede Protomaps-fasilitetsikoner (drivstoff, sykehus, alkoholutsalg, sykkel/reparasjon og resten av tillatelseslisten) bruker egne sprites, ikke en generisk prikk. Liste: [`poi-icon-whitelist.md`](poi-icon-whitelist.md). | Ferdig |
+| **Grunnkart-POI-ikoner** | På gjeldende MWM-kart tegner CoMaps-stilsymboler fasiliteter. På PBF- / MapLibre-reserven bruker frakoblede Protomaps-fasilitetsikoner (drivstoff, sykehus, alkoholutsalg, sykkel/reparasjon og resten av tillatelseslisten) egne sprites. Liste: [`poi-icon-whitelist.md`](poi-icon-whitelist.md). | Ferdig |
+| **Kart dag og natt** | Trykk toppstripen: **Map day and night**. Standard er **Automatic by sunrise and sunset at the current position** (CoMaps dag/natt ved GPS-fiks; lokale timer 07–17 teller som dag uten fiks). **Follow system setting** er valgfritt og speiler Androids nattmodus. Dette bytter MWM-kartstilen. Menyene forblir på lys app-chrome. | Ferdig |
 | **Topphøyder** | Navngitte fjelltopper viser OSM-høyde på etiketten (meter, eller fot i US-enhetsprofilen — UK forblir meter, samme som HUD-høyde). | Ferdig |
 | **Isbreomriss** | Is-polygoner får en blågrønn stiplet kant så de synes mot blek fyll (samme strek som naturreservat, annen farge). | Ferdig |
 | **Høydekurver** | Valgfrie brune isolinjer fra samme Mapterhorn-DEM som bakkeskygge (ikke OSM-konturvektorer). Uavhengig av **3D**. Avstand følger Kartverkets kartserier (ekvidistanse / tellekurve 5×). Tellekurver merkes med høyde (meter, eller fot i US-enhetsprofilen). Trenger DEM: nettfliser, eller **Download terrain DEM** frakoblet. Av som standard. Detalj: [`map-styles.md`](map-styles.md#elevation-contour-lines-opt-in-independent-of-hillshade). | Ferdig |
@@ -164,7 +165,7 @@ er oppdatert til å matche. Sideload-steg:
 | **Økoruting** | Foretrekk ruter som bruker mindre energi ved å ta hensyn til bakker. Et lite bladikon vises når øko er på. | Ferdig |
 | **Frakoblet planlegging** | Last ned en region én gang, planlegg og se ruten på enheten. | Ferdig |
 | **Langtur** | Valgfritt under Kjøre-innstillinger (av som standard). Med Fra/Til satt anslår Navi hvilke Geofabrik-regioner korridoren trenger (adjacensgraf; nettbasert BRouter primært / OpenRouteService som reserve for den foreløpige polylinjen), køer pakkenedlasting bare på **Wi‑Fi/Ethernet**, og kan lagre de pakkene på et flyttbart volum. Stedsindeks og Tools-nedlastinger blir på intern lagring. Frakoblet planlegging bruker deretter flerregionspakker med myke pauser / overnatting på flerdagers etapper. Personverntekst vises i innstillingene når funksjonen er på. | Ferdig |
-| **Indeksering** | Etter regionsnedlasting gjør en bakgrunnsjobb OSM-uttrekket om til kompakte rutingpakker, så senere planer går raskt. Du kan planlegge mens den kjører; konvertering og stedsindeks **pauser** under en forgrunnsplan, slik at PBF-reservestien ikke sulter. Avbrutte stedsindeks-bygginger **gjenopptas uten å slette** allerede skrevne rader; OSM-oppdateringer hopper over full stedsindeks-ombygging når kataloggenerasjonen er uendret. | Ferdig |
+| **Indeksering** | På gjeldende MWM-sti er det **ingen** bakgrunnskonvertering etter **Download region**. Indeksering kjører fortsatt på **PBF-reserven**: etter Geofabrik-uttrekk eller klassisk pakkeinstallasjon bygger en bakgrunnsjobb stedsindeks og rutingpakker. Se [MWM-kart og PBF-reserve](#mwm-kart-og-pbf-reserve). | Ferdig |
 | **Stedssøk** | Søk steder og sett Fra / Via / Til. Mens stedsindeksen fortsatt er tom/bygges, viser søket en byggehint (koordinater og karttrykk fungerer fortsatt). | Ferdig |
 | **Flere via-punkter** | Inntil **4** mellomstopp for bil / lastebil / sykkel (og fot-waypoints). Via-chipen viser **Via (n/4)**; hvert valg **legger til** et stopp og tømmer søkefeltet. Liste med **Remove** / **Clear all**. Omvei-replan beholder gjenværende via. | Ferdig |
 | **Bruk GPS** | Fyll Fra / Via / Til fra live-posisjon: koordinater kommer med en gang, deretter eventuelt oppgradering til veiknavn i nærheten. Feltet er chipen som var aktiv da du trykket — ikke den som er valgt etter at oppslaget er ferdig. GPS som Via oppgraderer siste via på stedet (dupliserer ikke). | Ferdig |
@@ -185,7 +186,9 @@ er oppdatert til å matche. Sideload-steg:
 | **Kartoppdateringer** | Bare når du ber om det — sjekk OpenStreetMap-oppdateringer eller last en fersk region. Aldri i det stille. | Ferdig |
 | **Kryss-region / kryss-land** | Destinasjoner utenfor nedlastet data (inkludert annet land, f.eks. Sverige) viser **Map data needed** med riktig Geofabrik-uttrekk — ikke en stille delvis rute. | Ferdig |
 | **Diagnostisk logging** | **Tools → Diagnostic logging** (av som standard). Når på, skrives en datert øktlogg under **Intern lagring → Documents → debug** (`navi_session_*.log`) for kopiering over USB/MTP — adb trengs ikke. Dekker GPS, kamera, brytere, ruteplan/trinn, øko, POI, pauser, instruksjoner, drivstoff, system. Lastes ikke opp. **Export diagnostic log** deler siste fil. Detalj: [Innstillinger → Tools](#tools-nedlastinger-og-diagnostisk-logging) og [`debugging.md`](debugging.md#3b-diagnostic-session-log-on-device-file). | Ferdig |
-| **Plugins** | En trygg sandkasse for fremtidige tillegg finnes; produktplugins er ikke levert ennå. | Vert klar |
+| **Vær-overlay (HUD)** | **Map → Plugins → Weather overlay** (også under **Tools → Plugins**; av som standard). Valgfri MET Norway → Open-Meteo-henting med SQLite-cache og Meteocons-ikoner. HUD-chipen vises på alle zoomnivåer. | Ferdig |
+| **Værsymboler på kartet** | Nestet **Show weather symbols on map** under Plugins (av som standard; bryteren vises når Weather overlay er på). Med begge brytere på: **zoom kartet ut** til zoom **12 eller lavere** for regionale vær-ikoner (byer, tettsteder, landsbyer, øynoder, topper, fjellpass). Zoom inn over 12 skjuler dem. På gjeldende MWM-kart tegnes de som Compose-Meteocons over drapen; samme zoom 12-terskel gjelder på MapLibre-reserven. Myk tak 48; 56 px avstand; prioritetstynning. Kandidater kommer fra lokal stedsindeks. | Ferdig |
+| **Plugins** | En trygg sandkasse for tillegg finnes; flere produktplugins leveres valgfritt (av som standard): vær, Nearby attractions, IMU, CAT-radio, DATEX og Right-to-roam camping. | Vert klar |
 
 **Maskinvare:** Ekte enhetssjekker inkluderer Samsung Galaxy Tab S6 Lite
 (**SM-P613**) og Google Pixel 9a. Bilskjermer trenger fortsatt mer testing i
@@ -200,29 +203,62 @@ kan du gå frakoblet.
 
 | Nedlasting | Trengs? | Hva det er | Knapp i Tools |
 |---|---|---|---|
-| **Kartregion (veier og steder)** | **Ja** for ruting og søk | OpenStreetMap-uttrekk fra [Geofabrik](https://download.geofabrik.de/) (eksempel: `europe/norway/ostlandet`), eller publiserte pakker fra pack-server når regionen er listet | **Download region** (grønn når pack-server har stien) eller **Download region + build place index** |
-| **Høyde** | Sterkt anbefalt for øko / bakker | Høydedata for området | Følger vanligvis med regionsnedlasting |
-| **Frakoblet grunnkart** | Trengs for kartgrafikk uten nett | Visuelle kartfliser (Protomaps) | **Download basemap (PMTiles)** |
-| **3D-terreng** | Valgfritt | Høydefliser for bakkeskygge **og** høydekurver | **Download terrain DEM (Mapterhorn)** |
-| **OSM-oppdateringer** | Valgfritt | Ferskere veier/POI-er | **Check for OSM updates** (aldri automatisk) |
+| **Kartregion (MWM-blader)** | **Ja** for ruting, søk og frakoblet kart | Ferdigbygde CoMaps `.mwm`-blader og Navi-sidecars for en Geofabrik-sti (eksempel: `europe/norway/ostlandet`) | **Download region** |
+| **Høyde / DEM** | Valgfritt for bakkeskygge, kurver og øko-bakker | Mapterhorn-høydefliser | **Download terrain DEM (Mapterhorn)** |
+| **PBF-reserveuttrekk** | Bare når MWM ikke kan hentes | Geofabrik `.osm.pbf` pluss stedsindeks og rutingpakker på enheten | Samme **Download region** når Navi faller tilbake |
+| **Klassiske OSM-oppdateringer** | Valgfritt, bare PBF-reserve | Ferskere Geofabrik-veier/POI-er | **Check for OSM updates** (skjult på MWM-kartstien; aldri automatisk) |
 
-**Minimum for å planlegge rute:** regionsnedlasting + stedsindeks.  
-**Minimum for et brukbart frakoblet kartbilde:** det samme pluss basemap-PMTiles
-(eller bli på nett med Liberty).  
+**Minimum for å planlegge rute på gjeldende sti:** **Download region** slik at
+de dekkende MWM-bladene ligger på enheten.  
+**Minimum for et brukbart frakoblet kartbilde:** samme MWM-nedlasting.  
 Foretrekk en **region** (ikke et helt stort land) på nettbrett med begrenset
 RAM — se [Minimum maskinvare og lagring](#minimum-maskinvare-og-lagring).
 
-Når regionsfilen ligger på disken, **indekserer** Navi den i bakgrunnen slik at
-senere planer går raskt — se
+Etter en vellykket MWM-nedlasting **indekserer** Navi ikke regionen.
+Indeksering kjører bare på PBF-reserven — se
+[MWM-kart og PBF-reserve](#mwm-kart-og-pbf-reserve) og
 [Indeksering (bakgrunn etter nedlasting)](#indeksering-bakgrunn-etter-nedlasting).
+
+## MWM-kart og PBF-reserve
+
+Gjeldende produktbygg bruker alltid MWM-klienten. **Download region** prøver
+først å installere frakoblede CoMaps-blader fra Navi- / CoMaps-tjenerne.
+
+**PBF er reserven**, ikke standard:
+
+1. **MWM lykkes.** Bladene ligger i appens MWM-mappe. Ruting og søk bruker
+   CoMaps-økten. Ingen Geofabrik-PBF, ingen stedsindeks og ingen
+   indekskart-konvertering.
+2. **MWM-katalog eller filtjener er nede, katalogen er uleselig, eller
+   regionen mangler i MWM-bladkartet.** Bakgrunnsinnhenting faller mykt til
+   **local-bake**: last ned Geofabrik `{leaf}-latest.osm.pbf`, og indekser
+   den på enheten.
+3. **Langtur.** Hver korridorregion prøver MWM først. Hvis blad-oppslag eller
+   installasjon feiler, faller den regionen tilbake til Geofabrik-PBF.
+4. **Tools Download region.** Hvis stien ikke kan mappes til MWM-blader
+   (katalog utilgjengelig og ingen lokal alias), starter Tools den klassiske
+   pakke- / Geofabrik-køen. Hvis bladene **er** mappet og MWM-installasjonen
+   deretter feiler, viser Tools **Map download failed** for det forsøket.
+   Langtur og bakgrunnsinnhenting faller fortsatt tilbake til PBF i det
+   tilfellet.
+5. **Planlegging.** Mens MWM-økten er åpen, bruker Plan CoMaps-planleggeren.
+   Manglende blader gir **Missing maps**, ikke en stille PBF-plan.
+
+På PBF-reserven bygger Navi fortsatt stedsindeks og rutingpakker, og
+korridorskjeletter må lages for hver nedlastede region før indeksert
+planlegging.
 
 ## Indeksering (bakgrunn etter nedlasting)
 
-Når **Download region + build place index** har lagret OpenStreetMap-uttrekket,
-starter Navi en **indekseringsjobb i bakgrunnen**. Det er ikke kartbildet på
-skjermen (grunnkartfliser) og ikke selve `.osm.pbf`-filen — det er en
-engangskonvertering av uttrekket til kompakte **indekserte pakker** som
-planleggeren kan laste raskt, i stedet for å skanne hele uttrekket på hver tur.
+**Denne delen gjelder PBF-reserven og den historiske klassiske stien.** En
+vellykket MWM-**Download region** starter ikke stedsindeks eller
+pakke-konvertering.
+
+Når PBF-reserven har lagret OpenStreetMap-uttrekket, starter Navi en
+**indekseringsjobb i bakgrunnen**. Det er ikke kartbildet på skjermen og
+ikke selve `.osm.pbf`-filen alene — det er en engangskonvertering av
+uttrekket til kompakte **indekserte pakker** som planleggeren kan laste
+raskt, i stedet for å skanne hele uttrekket på hver tur.
 
 Du kan søke og trykke **Plan route** så snart nedlastingen er ferdig. Inntil
 indekseringen er ferdig, bruker planlegging den tregere rå `.osm.pbf`-stien.
@@ -257,12 +293,16 @@ svakere 4 GB-enheter under konvertering: [Kjente problemer](#kjente-problemer).
 
 ## Når du forlater en nedlastet region
 
-En regionsnedlasting (OSM-uttrekk + indekserte pakker) og det frakoblede
-grunnkartet dekker bare det uttrekkets område. Navi finner ikke opp veier eller
-fliser utenfor det.
+En regionsnedlasting dekker bare den regionens MWM-blader (eller, på
+PBF-reserven, det uttrekket og de indekserte pakkene). Navi finner ikke opp
+veier eller fliser utenfor det.
 
-**Planlegge en tur som går utenfor dataene dine.** Før **Plan route** sjekkes
-From / Via / To mot avgrensningsboksene til nedlastede Geofabrik-uttrekk.
+**Planlegge en tur som går utenfor dataene dine.** På gjeldende MWM-sti bruker
+Plan de installerte CoMaps-bladene. Hvis ruten trenger blader som ikke ligger
+på enheten, stopper planlegging med **Missing maps** og tilbyr de bladene.
+
+På PBF-reserven sjekkes From / Via / To mot avgrensningsboksene til nedlastede
+Geofabrik-uttrekk.
 
 - Hvis et veipunkt ligger utenfor alle nedlastede områder, **blokkeres**
   planlegging (ingen delvis eller gjettet rute).
@@ -276,8 +316,11 @@ From / Via / To mot avgrensningsboksene til nedlastede Geofabrik-uttrekk.
 **Allerede underveis.** Det finnes ingen kontinuerlig «du forlot kartet»-grense
 mens du kjører.
 
-- **Grunnkart:** flisene stopper der den nedlastede Protomaps-regionen slutter
-  (eller du faller tilbake til Liberty på nett hvis nettverk er tilgjengelig).
+- **Grunnkart:** på gjeldende MWM-sti kommer bildet fra installerte blader og
+  oversiktskart. Zoom ut bruker fortsatt de kartene; Navi finner ikke opp
+  gatedetaljer utenfor installert dekning. På PBF- / MapLibre-reserven stopper
+  flisene der den nedlastede Protomaps-regionen slutter (eller du faller
+  tilbake til Liberty på nett hvis nettverk er tilgjengelig).
 - **Veiledning:** følger ruten du allerede har planlagt så lenge du holder deg
   til den.
 - **Omruting ved avvik:** bruker det lokale regionsuttrekket på nytt. Utenfor
@@ -313,9 +356,9 @@ du vil stoppe en pågående plan.
 `maxspeed:practical`, deretter skiltet `maxspeed`, deretter
 `maxspeed:advisory`, deretter highway-fallback. `minspeed` setter gulv for
 motor-ETA og utelukker slike kanter for fot/sykkel. Live HUD / fotoboks bruker
-fortsatt `maxspeed:conditional` mot lokal tid. Grafpakker er **format v7** —
-bruk **Tools → Rebuild indexed maps** (eller last ned på nytt) hvis en eldre
-pakke fortsatt ligger på enheten.
+fortsatt `maxspeed:conditional` mot lokal tid. På PBF-reserven må grafpakker
+være **format v8 eller v9**; eldre pakker installeres ikke, og den stien
+faller tilbake til uttrekket til regionen bygges på nytt.
 
 **Øko vs kortest.** Kortest ignorerer bakker. Øko gjør bratte stigninger
 «dyrere». Elektriske modi får noe kreditt for energi tilbake i nedoverbakke.
@@ -332,6 +375,13 @@ høydeisolinjer; **3D (experimental)** tegner bakkeskygge. De er uavhengige —
 **Download terrain DEM** frakoblet). Intervallstige, tellekurve-etiketter og
 begrensninger i flatt terreng:
 [`map-styles.md`](map-styles.md#elevation-contour-lines-opt-in-independent-of-hillshade).
+
+**Kart dag og natt.** Trykk toppstripen. Standard er **Automatic by sunrise
+and sunset at the current position**: dagslys ved GPS-fiks bruker lyst kart;
+etter solnedgang bruker kartet mørk stil. Uten fiks teller lokale timer 07–17
+som dag. **Follow system setting** er valgfritt. En telefon som står i
+systemets mørke modus får likevel lyst kart i dagslys med automatisk
+standard. Menyene forblir på lys app-chrome.
 
 **Steder.** Søk fyller Fra / Via / Til. Hva som teller som hytte, rasteplass
 osv. er beskrevet i [`poi.md`](poi.md).
@@ -376,6 +426,12 @@ eksisterende veinavn-/cellegraf. Kompakte punkter lastes én gang per region
 (ikke omparses hvert GPS-tick). Detaljer: [`road-signs.md`](road-signs.md),
 [`route-simulation.md`](route-simulation.md).
 
+**Vær-overlay.** Valgfritt under Map eller Tools → Plugins. HUD-chipen nær
+kartet vises på alle zoomnivåer. Nestet **Show weather symbols on map**
+tegner regionale fill-ikoner når du zoomer kartet **ut** til zoom 12 eller
+lavere; zoom inn skjuler dem. Å slå av Weather overlay slår også av
+kartsymbolene.
+
 # Innstillinger
 
 **Språk:** appens menyer er **bare engelsk** i dag. Det finnes ingen
@@ -407,6 +463,8 @@ kartvisning i app-preferanser).
 | **3D (experimental)** | Valgfri bakkeskygge på kartet (uavhengig av høydekurver) |
 | **Contours** | Valgfrie høydeisolinjer fra Mapterhorn-DEM (uavhengig av 3D; av som standard) |
 | **Map tilt** | Tippe kameraet (0° / 35° / 45° / 60°) |
+| **Map day and night** | Standard **Automatic by sunrise and sunset at the current position** (lyst kart i dagslys selv om telefonens UI er mørk). **Follow system setting** speiler Androids nattmodus. Bytter MWM-kartstilen |
+| **Plugins** | Per-plugin-brytere (Weather overlay + valgfrie kartsymboler; Nearby attractions; DATEX; IMU; CAT radio; Right-to-roam camping; alle av som standard) |
 
 ### Kjøring / kjøretøy (trykk bunnstatus)
 
@@ -445,6 +503,8 @@ nedlasting).
 | **Weekly update reminder** | Valgfri påminnelse — laster ikke ned selv |
 | **Diagnostic logging** | **Debug-bryter** (av som standard). Når **på**, skriver Navi en rør-separert **øktlogg** på enheten så du kan feilsøke planlegging, GPS og innstillinger uten `adb logcat`. Når **av**, skrives ingen ny øktfil, og native per-trinns ruteplan-timing er også av |
 | **Export diagnostic log** | Åpner Androids delingsark for siste øktfil (eller ber deg skru logging på først) |
+| **Weather overlay** | Valgfritt internettvær under **Plugins** (av som standard). HUD-chip med fill-ikoner på alle zoomnivåer; MET Norway primært, Open-Meteo reserve; cache når frakoblet |
+| **Show weather symbols on map** | Nestet bryter under Plugins / Weather overlay (også av som standard). Når begge er på, **zoom kartet ut** til zoom 12 eller lavere for regionale vær-ikoner. Zoom inn over 12 skjuler dem. Å slå av Weather overlay tømmer også kartsymbolene |
 
 **Hva loggen er til:** feilrapporter, planleggingstid (`ROUTE_PLAN` /
 `ROUTE_PLAN_STAGES`), og bekreftelse av brytere på ekte maskinvare. Den er
@@ -521,7 +581,7 @@ forholdene langs stien.
 | **CPU** | **8 kjerner**, ca. **2 GHz**-klasse |
 | **RAM** | **4 GB**. Foretrekk **regionale** uttrekk på den klassen; hele store land i ett jafs er ofte for tungt. |
 | **Lagring** | La det være plass til regionsfil, stedsindeks, frakoblet grunnkart og valgfri DEM — ofte flere GB for en region. |
-| **GPU** | MapLibre GLES er standardstien brukt på det testede nettbrettet. |
+| **GPU** | Gjeldende produktbygg tegner kartet med CoMaps-drapen. MapLibre GLES er fortsatt den klassiske reservestien (verifisert på SM-P613 og Pixel 9a). |
 
 Tiltak i designet: regionale nedlastinger som standard, bufrede grafer,
 bygging i bakgrunnen, og arbeidspooler som lar UI få plass. Mer:
@@ -543,6 +603,9 @@ Espa (Falletvegen 11) → Folldal rutebilstasjon (hele korridoren synlig):
 ![Kart 3D](images/map-3d.png)
 
 ![Kart mørk](images/map-dark.png)
+
+Mørk kartstil fra automatisk soloppgang/solnedgang, eller fra **Follow system
+setting** når Android nattmodus er på.
 
 Fot `61.15619, 9.82965` → Haugseter fjellstue (ulåste/nettverkshytter + **3D**):
 
@@ -595,7 +658,10 @@ Se `docs/`-mappen for mer spesialiserte emner (stemme, APRS, ECU, formler osv.).
 # Plugins
 
 En sandkasse for plugins finnes, så fremtidige tillegg kan kjøre trygt.
-**Ingen produktplugins leveres i appen ennå** — det er med vilje. Oversikt:
+Flere produktplugins leveres valgfritt (av som standard): Weather overlay
+(HUD-chip på alle zoomnivåer; valgfrie kartsymboler når du zoomer ut til zoom
+12 eller lavere), Nearby attractions, IMU, CAT-radio, DATEX og
+Right-to-roam camping. Oversikt:
 [`plugins.md`](plugins.md). Systemkrav: hver plugin skal kunne **slås av/på**,
 og maskinvareplugins skal kunne snakke over **USB** / **Bluetooth** via verten.
 
@@ -604,7 +670,7 @@ og maskinvareplugins skal kunne snakke over **USB** / **Bluetooth** via verten.
 | [`plugins/i18n-translation-spec.md`](plugins/i18n-translation-spec.md) | Fremtidige UI-språk (bare engelsk i dag). Oversettertabell: [`translations.csv`](plugins/translations.csv); sammenheng: [`translations-context.md`](plugins/translations-context.md) |
 | [`plugins/right-to-roam-camping-spec.md`](plugins/right-to-roam-camping-spec.md) | Villcamping-forslag (plugin, ikke kjerne) |
 | [`plugins/safety-resupply.md`](plugins/safety-resupply.md) | Drivstoff-/vannforsyning |
-| [`plugins/weather-plugin.md`](plugins/weather-plugin.md) | Vær-overlay (Meteocons-ikoner levert; gjest ikke levert) |
+| [`plugins/weather-plugin.md`](plugins/weather-plugin.md) | Vær-overlay — HUD-chip på alle zoomnivåer, pluss valgfrie regionale kartsymboler når du zoomer ut til zoom 12 eller lavere (Meteocons-ikoner levert; gjest ikke levert) |
 | [`plugins/weather-icons-reference.md`](plugins/weather-icons-reference.md) | Hva hvert vær-ikon betyr (fill-stil) |
 | [`plugins/instrument-cluster-agl-spec.md`](plugins/instrument-cluster-agl-spec.md) | Eksportere nav-tilstand og tilnærmingsvarsler til instrumentcluster |
 | [`plugins/animated-icons-spec.md`](plugins/animated-icons-spec.md) | Animerte ikoner |
@@ -872,10 +938,11 @@ eller oppdatere.
 
 | Data | Kilde | Brukes til |
 |---|---|---|
-| Veier og steder | OpenStreetMap via Geofabrik `.osm.pbf` | Ruting og søk |
-| Kartoppdateringer | Geofabrik-diff / ferskt uttrekk | Bare valgfri oppdatering |
+| Veier, steder og kartbilde | CoMaps / MWM-blader og Navi-sidecars (gjeldende sti) | Ruting, søk og frakoblet kart |
+| PBF-reserveuttrekk | OpenStreetMap via Geofabrik `.osm.pbf` | Ruting og søk når MWM ikke kan hentes |
+| Kartoppdateringer | MWM-katalogoppdatering, eller Geofabrik-diff på reserven | Bare valgfri oppdatering |
 | Høyde | Offentlige DEM-fliser | Øko / bakker; Mapterhorn-DEM styrer også bakkeskygge og høydekurver |
-| Kartbilde | OpenFreeMap Liberty (online) eller Protomaps PMTiles (frakoblet) | Det du ser på skjermen |
+| Klassisk kartbilde | OpenFreeMap Liberty (online) eller Protomaps PMTiles (frakoblet) | Reserve / eldre MapLibre-sti |
 | Posisjon | Enhetens GPS (eller gpsd på Linux) | Hvor du er |
 | Ikoner | Medfølgende Navit-avledet SVG | Markører og svinger |
 
@@ -884,15 +951,17 @@ Land-/regionvisuelle uttrekk kan også lages med
 
 # Kjente problemer
 
-- **Plugins:** innholdstillegg er bevisst ikke levert ennå, fordi de ikke er
-  laget ennå.
+- **Plugins:** flere produktplugins leveres valgfritt (Weather overlay, Nearby
+  attractions, IMU, CAT-radio, DATEX, Right-to-roam camping). Andre listede
+  spesifikasjoner er fortsatt fremtidig arbeid.
 - **UI-finish:** skjermene fungerer, men trenger fortsatt visuell opprydding på
   bilskjermer.
 - **Bevegelige ikoner:** tegnes med Compose-overlegg i dag; native
   kartsymbol-lag er ikke hovedstien ennå.
-- **Kart / GPU-særheter:** noen emulator- og telefon-GPU-oppsett har historisk
-  krasjet eller vasket ut bakkeskygge; prosjektet gikk over til MapLibre GLES
-  etter nettbrettsjekker. Detaljer i [`map-styles.md`](map-styles.md)
+- **Kart / GPU-særheter:** gjeldende produktbygg tegner kartet med CoMaps-drapen.
+  MapLibre GLES er fortsatt PBF- / klassisk reserve etter nettbrettsjekker.
+  Noen emulator- og telefon-GPU-oppsett har historisk krasjet eller vasket ut
+  bakkeskygge. Detaljer i [`map-styles.md`](map-styles.md)
   og [`debugging.md`](debugging.md).
 - **Bare-i-skjermbilde innsjøkant:** en myk blå kant rundt vann kan dukke opp i
   skjermbilder, men ikke under vanlig bruk — se

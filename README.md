@@ -9,7 +9,7 @@ ideas into working code and docs. The author still chose the product rules,
 reviewed the work, and ran the testing.
 It is written in rust,so as many as standard crates are used. The AI assistant has written minimum of code to "tie" them together.
 The crates used in the project is listed here:
-https://github.com/Supermagnum/Navi/blob/dev/docs/crates.md
+[`docs/crates.md`](docs/crates.md)
 
 ## Table of contents
 
@@ -18,8 +18,10 @@ https://github.com/Supermagnum/Navi/blob/dev/docs/crates.md
 3. [F-Droid](#f-droid)
 4. [Features](#features)
    - [What you need to download](#what-you-need-to-download)
-   - [Pack coverage (countries and subregions)](docs/coverage.md)
+   - [Map coverage (MWM leaves and classic packs)](#map-coverage-mwm-leaves-and-classic-packs)
+   - [MWM maps and PBF fallback](#mwm-maps-and-pbf-fallback)
    - [Indexing (background after download)](#indexing-background-after-download)
+   - [Progress status box](#progress-status-box-pale-yellow)
    - [Leaving a downloaded region](#leaving-a-downloaded-region)
    - [Why route planning can take a while](#why-route-planning-can-take-a-while)
    - [How to use](#how-to-use)
@@ -95,15 +97,21 @@ Downloads and updates can look quiet in Tools while leaves are transferring —
 **be patient**; they start automatically once you confirm the region. More
 context: [`docs/mwm-phase8-rkyv-retire.md`](docs/mwm-phase8-rkyv-retire.md),
 [`docs/mwm-phase7-migration.md`](docs/mwm-phase7-migration.md),
+[MWM maps and PBF fallback](#mwm-maps-and-pbf-fallback),
 [Known issues](#known-issues).
+
+If the server that serves MWM maps is down, or a region has no MWM leaf
+mapping, Navi can still fall back to the classic Geofabrik / PBF pipeline.
+That fallback **does** index on the device. See
+[MWM maps and PBF fallback](#mwm-maps-and-pbf-fallback).
 
 The older **~20–22 minute** Østlandet and **~5 minute** Luxembourg totals
 below under
 [Download and place-index timing (measured)](#download-and-place-index-timing-measured)
 were for the classic pack-server / Geofabrik / on-device place-index path
 (September 2026). That path is **not** the default first-run experience
-anymore; keep those numbers only as historical reference for the legacy
-pipeline still in the tree.
+anymore; keep those numbers only as historical reference for the PBF
+fallback pipeline still in the tree.
 
 Precomputed town-to-town corridors and globe disk ballparks (legacy packs /
 optional highway OD caches):
@@ -118,22 +126,26 @@ tables, continent and global totals, coverage gaps, and a sampled annualized
 PBF growth rate with a decade projection):
 [`docs/pbf-source-sizes.md`](docs/pbf-source-sizes.md).
 
-Background indexing is still slow on region-scale extracts, but improved
-(Østlandet convert on SM-P613 ~14.8 → ~10.6 → **~7.4 min**). Of the reduced
-~7.4 min total: graph build is the largest share (~58%), wetland extraction
-~32%, and a shared POI + barrier/danger-geometry two-pass parallel PBF walk
-~9% (~38 s; was ~3.6 min of mutex-wrapped re-reads). Those percentages are
-shares of the new total, not a comparison with the old ~41/~24/~34 split of
-10.6 min; POI+barrier dropped in absolute time. You can still plan while
-indexing runs; plans are much faster once packs are ready.
+On the PBF fallback, background indexing is still slow on region-scale
+extracts, but improved (Østlandet convert on SM-P613 ~14.8 → ~10.6 →
+**~7.4 min**). Of the reduced ~7.4 min total: graph build is the largest
+share (~58%), wetland extraction ~32%, and a shared POI +
+barrier/danger-geometry two-pass parallel PBF walk ~9% (~38 s; was ~3.6 min
+of mutex-wrapped re-reads). Those percentages are shares of the new total,
+not a comparison with the old ~41/~24/~34 split of 10.6 min; POI+barrier
+dropped in absolute time. You can still plan while indexing runs; plans are
+much faster once packs and skeletons are ready.
 
-**Long-distance route planning is slow.** Cross-border / multi-region plans
-(especially with **Long trip** enabled, or when packs are still cold) take
-time for the app to compute. The progress label can sit at 0% for a long
-phase while graph build or densify work runs — that is expected, not a hang.
-Pack-hit planning is much faster — see [Known issues](#known-issues).
-**Patience is a virtue**, especially on corridors that touch Swedish län
-(or any country with subregion **packs** but only a **single** country PBF):
+**Long-distance route planning can take a while.** Cross-border /
+multi-region plans (especially with **Long trip** enabled, or on the PBF
+fallback when packs are still cold) take time for the app to compute. The
+progress label can sit at 0% for a long phase — that is expected, not a
+hang. On the MWM path, missing leaves stop with **Missing maps**. On the
+PBF fallback, pack-hit planning is much faster — see
+[Known issues](#known-issues).
+**Patience is a virtue**, especially on PBF-fallback corridors that touch
+Swedish län (or any country with subregion **packs** but only a **single**
+country PBF):
 ferry-overlay densify can re-scan the full ~840 MB `sweden-latest.osm.pbf`
 for several minutes per län stem — see the long-distance bullet under
 [Known issues](#known-issues). A request to the team at
@@ -223,17 +235,17 @@ It can:
 - For bicycle / e-bike, pick **Road / Gravel / MTB** so unsuitable tracks are skipped
 - Prefer gentler / less energy-hungry roads when **eco mode** is on (hills matter)
 - Suggest rest stops and overnight places along longer trips
-- Opt-in **Long trip** mode: estimate which Geofabrik regions a cross-border route
-  needs, download those packs on Wi‑Fi/Ethernet (optional SD card), then plan
-  offline with soft rest / overnight stops on multi-day legs
+- Opt-in **Long trip** mode: estimate which regions a cross-border route
+  needs, download those MWM leaves (or PBF fallback packs) on Wi‑Fi/Ethernet,
+  then plan offline with soft rest / overnight stops on multi-day legs
 - Respect truck driving-time rules where it knows the country rules
 - Show a simple map with your route, turns, and place names
 - Optional elevation **contours** and **hillshade** from Mapterhorn terrain (independent toggles)
 
-The map picture on screen comes from MapLibre. Online it can use OpenFreeMap
-Liberty tiles; offline it uses a downloaded regional map file (Protomaps).
-Routing uses a separate OpenStreetMap extract you download in **Tools** — that
-is the “brain” for finding roads and paths, not just the pretty map.
+On current product builds the map picture and routing both come from the
+downloaded **CoMaps / MWM** leaves. The Geofabrik `.osm.pbf` path remains
+the fallback when MWM maps cannot be fetched. Classic MapLibre / Protomaps
+drawing is still in the tree for that fallback and for older builds.
 
 License: see `LICENSE` (GPL-3.0-or-later unless noted). Many small icons are
 from Navit (**GPL v2**); see [`docs/icons.md`](docs/icons.md).
@@ -263,9 +275,9 @@ Navi is on the main F-Droid index as package **`no.navi.app`**.
   [verification.f-droid.org](https://verification.f-droid.org/packages/no.navi.app/)
 
 Prefer the F-Droid client for install and updates. The **suggested** version on
-the package page can lag GitHub / `dev` sideloads: when last checked, the index
-and fdroiddata `master` were still **0.3.30-beta** (`versionCode` **33**) while
-`app/build.gradle.kts` on `dev`/`main` is **0.5.17-beta** (`versionCode` **52**);
+the package page can lag GitHub sideloads: when last checked (2026-12-24), the
+F-Droid index suggested **0.5.13-beta** (`versionCode` **48**) while
+`app/build.gradle.kts` on `main` is **0.5.17-beta** (`versionCode` **52**);
 committed [`compiled/navi-release.apk`](compiled/navi-release.apk) is refreshed to match.
 Sideload steps:
 [Install a prebuilt APK](#install-a-prebuilt-apk).
@@ -282,16 +294,17 @@ Sideload steps:
 | **Official trails** | For hiking/cycling, optionally prefer marked long-distance trails (off by default). Normal paths still work if the marked trail has a gap. | Done |
 | **Bike surface suitability** | Bicycle / e-bike Drive setting: **Road / Gravel / MTB**. Unsuitable OSM surfaces and tracks are hard-excluded after the graph loads (does not rebuild packs). Default is Gravel (trekking). | Done |
 | **Motor surface preference** | Car, truck, motorhome, and motorcycle: soft preference for good driveable surfaces (`surface` / `tracktype`) on connector snaps and along the route; untagged `highway=track` is treated cautiously. Internal costing only — no warnings in the UI. Default **Car**; **Offroad** / 4×4 relaxes the weighting (stored in config; no Drive-menu toggle yet). | Done |
-| **Basemap POI icons** | Offline Protomaps amenity icons (fuel, hospital, alcohol shops, cycle/repair, and the rest of the allow-list) use dedicated sprites, not a generic dot. Kind list: [`docs/poi-icon-whitelist.md`](docs/poi-icon-whitelist.md). | Done |
+| **Basemap POI icons** | On the current MWM map, CoMaps style symbols draw amenities. On the PBF / MapLibre fallback, offline Protomaps amenity icons (fuel, hospital, alcohol shops, cycle/repair, and the rest of the allow-list) use dedicated sprites. Kind list: [`docs/poi-icon-whitelist.md`](docs/poi-icon-whitelist.md). | Done |
+| **Map day and night** | Tap the top bar: **Map day and night**. Default is **Automatic by sunrise and sunset at the current position** (CoMaps day/night at the GPS fix; local hours 07–17 count as day when there is no fix). **Follow system setting** is opt-in and mirrors Android night mode. This switches the MWM map style. Menus stay on the light app chrome. | Done |
 | **Peak heights** | Named mountain peaks show OSM elevation on the label (metres, or feet in the US unit profile — UK stays metres, same as HUD altitude). | Done |
 | **Glacier outlines** | Ice polygons get a teal dashed outline so they stay visible against pale fill (same dash as nature reserves, different colour). | Done |
 | **Elevation contours** | Opt-in brown isolines from the same Mapterhorn DEM as hillshade (not OSM contour vectors). Independent of **3D**. Spacing follows Kartverket map-series intervals (minor / index 5×). Index lines labelled with elevation (metres, or feet in the US unit profile). Needs DEM: online tiles, or **Download terrain DEM** for offline. Off by default. Detail: [`docs/map-styles.md`](docs/map-styles.md#elevation-contour-lines-opt-in-independent-of-hillshade). | Done |
 | **3D hillshade** | Optional hill shading from Mapterhorn DEM. Independent of contours — either, both, or neither. Offline needs **Download terrain DEM**. | Done |
-| **Eco routing** | Prefer routes that use less energy by taking hills into account. A small leaf icon shows when eco is on. Pack-hit reweight is typically tens–hundreds of ms (`eco_reweight_ms`); long waits mean missing region packs or cold PBF, not eco math — incomplete corridors fail fast (`missing_regions`). Perf: [`docs/perf/region-to-region-graph-build.md`](docs/perf/region-to-region-graph-build.md). | Done |
+| **Eco routing** | Prefer routes that use less energy by taking hills into account. A small leaf icon shows when eco is on. On the MWM path, eco scores a time route against a non-motorway candidate and keeps the lower-energy choice. On the PBF fallback, pack-hit reweight is typically tens–hundreds of ms (`eco_reweight_ms`); long waits then mean missing region packs or cold PBF. Incomplete corridors fail fast (`missing_regions`). Perf: [`docs/perf/region-to-region-graph-build.md`](docs/perf/region-to-region-graph-build.md). | Done |
 | **Offline planning** | Download a region once, then plan and see the route on the device. | Done |
-| **Long trip** | Opt-in under Drive settings (off by default). With From/To set, Navi estimates a corridor of Geofabrik regions (adjacency graph; online BRouter primary / OpenRouteService fallback for the preliminary polyline), queues pack downloads on **Wi‑Fi/Ethernet only**, and can store those packs on a removable volume. Place index and Tools downloads stay on internal storage. Offline planning then uses multi-region packs with soft rest / overnight POIs on chunked multi-day legs. Privacy disclosure is shown in settings when enabled. | Done |
-| **Indexing** | After a region download, a background job turns the OSM extract into compact routing packs so later plans are fast. You can plan while it runs; convert and place-index **pause** during a foreground plan so the PBF fallback is not starved. Interrupted place-index builds **resume without wiping** already-written rows; OSM updates skip a full place-index rebuild when the catalog generation is unchanged. | Done |
-| **Place search** | Search places and set From / Via / To from the local place index (always). Optional **Online place search** is off by default; when on, an explicit Search submit may query Nominatim. Details: [`docs/online-place-search.md`](docs/online-place-search.md). | Done |
+| **Long trip** | Opt-in under Drive settings (off by default). With From/To set, Navi estimates a corridor of regions (adjacency graph; online BRouter primary / OpenRouteService fallback for the preliminary polyline), then installs **MWM leaves first** on **Wi‑Fi/Ethernet only**. Geofabrik / PBF packs are used only when MWM is unmapped or the MWM install fails. Place index stays on the PBF fallback path. Privacy disclosure is shown in settings when enabled. | Done |
+| **Indexing** | On the current MWM path there is **no** on-device pack convert after **Download region**. Indexing still runs on the **PBF fallback**: after a Geofabrik extract or classic pack install, a background job builds the place index and routing packs. Convert and place-index **pause** during a foreground PBF plan. Interrupted place-index builds **resume without wiping** already-written rows. See [MWM maps and PBF fallback](#mwm-maps-and-pbf-fallback). | Done |
+| **Place search** | On the MWM path, From / Via / To search uses CoMaps search on the installed leaves, merged with any local place-index hits. On the PBF fallback, search uses the local place index. Optional **Online place search** is off by default; when on, an explicit Search submit may query Nominatim. Details: [`docs/online-place-search.md`](docs/online-place-search.md). | Done |
 | **Multiple vias** | Up to **4** intermediate stops for car / truck / bicycle (and hiking waypoints). The Via chip shows **Via (n/4)**; each pick **adds** a stop and clears the search box for the next. A list under the chips has **Remove** / **Clear all**. Off-route replan keeps remaining vias. | Done |
 | **Use GPS** | Fill From / Via / To from the live fix: coordinates appear immediately, then an optional nearby road-name upgrade. The field is the chip active when you tap — not whichever chip is selected after resolution finishes. GPS as Via upgrades the last via in place (does not duplicate). | Done |
 | **Map mark & saved places** | Hold on the map ~4 s to mark a point; set From / **Add as Via** / To or save a named place (separate from Saved routes). Via adds until the 4-stop cap. | Done |
@@ -313,11 +326,11 @@ Sideload steps:
 | **CAT radio** | Opt-in under **Map / Tools → Plugins** (off by default). Look up amateur repeaters within **150 km**, auto-tune **VFO A/1**, follow LA5MR-style networks with hysteresis (leave after the last site — decision C), leave **VFO B/2** to the user, and **never transmit**. Radios: Hamlib (Stable only) and native Benshi Bluetooth (VR-N76). Licence on the toggle: *You may listen, but do not transmit without an amateur radio licence.* Detail: [CAT radio plugin](#cat-radio-plugin), [`docs/CAT.md`](docs/CAT.md). | Done |
 | **Children facilities nearby** | When no tagged children / school sign is active, schools, kindergartens, and playgrounds still trigger a generic **142 Children** approach warning (nearest facility wins; tagged `NO:142` outranks this fallback). **With a planned route:** facilities within **200 m** of the corridor. **Without a route:** covered by **Look forward** (300 m cone). Detail: [`docs/road-signs.md`](docs/road-signs.md). | Done |
 | **Speed camera warnings** | Point cameras use the existing approach distance-phase UX; average-speed / section-control zones use a distinct enter/exit box. `maxspeed:conditional` is evaluated against live local time. Jurisdiction-gated like EC561 / allemannsretten: Norway/UK opt-in (OSM-sourced, may be incomplete); Germany/France/Switzerland and unknown jurisdictions decline — see [`docs/jurisdiction-rules.md`](docs/jurisdiction-rules.md). First-run opt-in dialog required (not silently enabled). Works on both planned-route corridor and **Look forward**. | Done (display/warning only — no route-avoidance toggle, by deliberate product decision) |
-| **Map updates** | Only when you ask — check for OpenStreetMap updates or download a fresh region. Never silent. On-screen copy is plain language (no internal planner dumps). | Done |
-| **Cross-region / cross-country prompts** | Destinations outside downloaded data (including another country, e.g. Sweden) show **Map data needed** with the correct Geofabrik extract — not a silent partial route. Evidence: [`android-test-results.md` Item 10](docs/android-test-results.md#item-10--osm-update-copy-cross-region-prompts-expanded-catalog-2026-08-19). | Done |
+| **Map updates** | Only when you ask. On the MWM path, **Map storage** offers **Update maps** when a newer catalog is available. Classic **Check for OSM updates** remains on the PBF fallback Tools path. Never silent. | Done |
+| **Cross-region / cross-country prompts** | Destinations outside downloaded MWM leaves show **Missing maps** (or **Map data needed** on the PBF fallback) with the covering download — not a silent partial route. Evidence: [`android-test-results.md` Item 10](docs/android-test-results.md#item-10--osm-update-copy-cross-region-prompts-expanded-catalog-2026-08-19). | Done |
 | **Diagnostic logging** | **Tools → Diagnostic logging** (off by default). When on, writes a dated session log under **Internal storage → Documents → debug** (`navi_session_*.log`) for copy over USB/MTP — no adb required. Covers GPS, camera, toggles, route plan/stages, eco, POIs, pauses, instructions, fuel, system. Not uploaded. **Export diagnostic log** shares the latest file. Detail: [Settings → Tools](#tools-downloads-and-diagnostic-logging) and [`docs/debugging.md`](docs/debugging.md#3b-diagnostic-session-log-on-device-file). | Done |
-| **Weather overlay (HUD)** | **Map → Plugins → Weather overlay** (also under **Tools → Plugins**; off by default). Opt-in MET Norway → Open-Meteo fetch with SQLite cache, fill-style Meteocons icons, stale labeling when offline/throttled. Host UniFFI path; product does not yet link the WASM plugin-host. | Done |
-| **Weather symbols on map** | Nested **Show weather symbols on map** under Plugins (off by default; inert unless Weather overlay is on). Regional place-source points (`place:city`/`town`/`village`, `place:island` nodes, `natural:peak`, `mountain_pass:yes`) at MapLibre zoom ≤ 12; soft cap 48; 56 px spacing; priority thinning (city→town→pass→village/island→peak); icons offset 40 px above markers. | Done |
+| **Weather overlay (HUD)** | **Map → Plugins → Weather overlay** (also under **Tools → Plugins**; off by default). Opt-in MET Norway → Open-Meteo fetch with SQLite cache, fill-style Meteocons icons, stale labeling when offline/throttled. The HUD chip stays visible at every zoom. Host UniFFI path; product does not yet link the WASM plugin-host. | Done |
+| **Weather symbols on map** | Nested **Show weather symbols on map** under Plugins (off by default; the nested switch appears once Weather overlay is on). With both toggles on, **zoom the map out** to zoom **12 or lower** to show regional weather icons (`place:city`/`town`/`village`, `place:island` nodes, `natural:peak`, `mountain_pass:yes`). Zooming in above 12 hides them. On the current MWM map they are Compose Meteocons over the drape; the same zoom 12 threshold applies on the MapLibre fallback. Soft cap 48; 56 px spacing; priority thinning (city→town→pass→village/island→peak); icons offset 40 px above markers. Candidates come from the local place index. | Done |
 | **Plugins** | A safe sandbox for future add-ons exists; several product plugins ship opt-in (default OFF). Weather, **Nearby attractions**, **IMU**, **CAT radio**, **DATEX** (Norway / NPRA only), and **Right-to-roam camping** (purple map pins; hidden when off) — see rows above. | Host ready |
 
 **Hardware note:** Real-device checks include Samsung Galaxy Tab S6 Lite
@@ -333,31 +346,76 @@ you can go offline.
 
 | Download | Need it? | What it is | Button in Tools |
 |---|---|---|---|
-| **Map region (roads & places)** | **Yes** for routing and search | OpenStreetMap extract from [Geofabrik](https://download.geofabrik.de/) (example path: `europe/norway/ostlandet`), or published packs from the pack server when listed | **Download region** (green, when pack server has the path) or **Download region + build place index** |
-| **Elevation** | Strongly recommended for eco / hills | Height data for the area | Usually comes with region provision |
-| **Offline basemap** | Needed for map graphics without internet | Visual map tiles (Protomaps) | Included in **Download region** (**before** place index; part of that region's full download) |
-| **3D terrain** | Optional | Height tiles for hillshade **and** elevation contours | **Download terrain DEM (Mapterhorn)** |
-| **OSM updates** | Optional | Fresher roads/POIs | **Check for OSM updates** (never automatic) |
+| **Map region (MWM leaves)** | **Yes** for routing, search, and the offline map | Prebuilt CoMaps `.mwm` leaves and Navi sidecars for a Geofabrik-style path (example: `europe/norway/ostlandet`) | **Download region** |
+| **Elevation / DEM** | Optional for hillshade, contours, and eco hills | Mapterhorn height tiles | **Download terrain DEM (Mapterhorn)** |
+| **PBF fallback extract** | Only when MWM cannot be fetched | Geofabrik `.osm.pbf` plus on-device place index and routing packs | Same **Download region** when Navi falls back, or the classic background acquisition path |
+| **Classic OSM updates** | Optional, PBF fallback only | Fresher Geofabrik roads/POIs | **Check for OSM updates** (hidden on the MWM map path; never automatic) |
 
-**Minimum to plan a route:** region download + place index.  
-**Minimum for a usable offline map picture:** **Download region** also pulls
-basemap PMTiles (or stay online for Liberty).  
+**Minimum to plan a route on the current path:** **Download region** so the
+covering MWM leaves are on the device.  
+**Minimum for a usable offline map picture:** the same MWM download — the
+drape uses those leaves.  
 Prefer a **region** (not a whole huge country) on tablets with limited RAM —
 see [Minimum hardware and storage](#minimum-hardware-and-storage).
-Published pack-server countries and nested subregions (from live
-`current.json`): [`docs/coverage.md`](docs/coverage.md).
 
-After the region file is on disk, Navi **indexes** it in the background so later
-plans are fast — see [Indexing (background after download)](#indexing-background-after-download).
+Classic pack-server countries and nested subregions (from the retired
+`current.json` catalog): [`docs/coverage.md`](docs/coverage.md). Current
+product coverage is the MWM leaf set for the selected path.
+
+After a successful MWM download, Navi does **not** index the region. Indexing
+runs only on the PBF fallback — see
+[MWM maps and PBF fallback](#mwm-maps-and-pbf-fallback) and
+[Indexing (background after download)](#indexing-background-after-download).
+
+## Map coverage (MWM leaves and classic packs)
+
+Tools still uses the familiar continent → country → region picker. On the
+current path, **Download region** resolves that Geofabrik-style path to CoMaps
+leaf ids and installs those leaves. Classic pack-server `current.json`
+coverage in [`docs/coverage.md`](docs/coverage.md) describes the retired
+`.rkyv` catalog; it is still useful when the PBF fallback is active.
+
+## MWM maps and PBF fallback
+
+Current product builds always use the MWM client. **Download region** first
+tries to install offline CoMaps leaves from the Navi / CoMaps servers.
+
+**PBF is the fallback**, not the default:
+
+1. **MWM succeeds.** Leaves land under the app MWM directory. Routing and
+   search use the CoMaps session. No Geofabrik PBF, no place-index build, and
+   no indexed-map convert.
+2. **MWM catalog or file server is down, the catalog is unreadable, or the
+   region is not in the MWM leaf map.** Background acquisition
+   (`plan_region_acquisition`) soft-fails to **local-bake**: download the
+   Geofabrik `{leaf}-latest.osm.pbf`, then index it on the device.
+3. **Long trip.** Each corridor region tries MWM first. If leaf resolve or
+   install fails, that region falls back to Geofabrik PBF.
+4. **Tools Download region.** If the path cannot be mapped to MWM leaves
+   (catalog unavailable and no local alias), Tools starts the classic
+   pack / Geofabrik queue. If leaves **are** mapped and the MWM install then
+   fails, Tools reports **Map download failed** for that attempt. Long-trip
+   and background acquisition still fall back to PBF in that case.
+5. **Planning.** While the MWM session is open, Plan uses the CoMaps planner.
+   Missing leaves produce **Missing maps**, not a silent PBF plan. The classic
+   PBF / indexed-pack planner remains in the tree for fallback installs and
+   for a session that cannot open.
+
+On the PBF fallback, Navi still builds the place index and routing packs, and
+corridor skeletons must be generated for every downloaded country or region
+before indexed planning. A cold PBF plan with no skeleton is not the product
+path.
 
 ## Indexing (background after download)
 
-**Be patient — this takes time.** After you **download a new region** or **update
-map data from the internet** (for example **Check for OSM updates** or a fresh
-region download), Navi must build the **place index** (search names for From /
-Via / To) and, on the local-bake path, the **indexed routing packs**. Both scan
-the full region file and can run for many minutes on a large extract. That is
-expected; leave the app open or return to it later.
+**This section is the PBF fallback and the historical classic path.** A
+successful MWM **Download region** does not start place-index or pack convert.
+
+**Be patient — fallback indexing takes time.** After a Geofabrik extract or
+classic pack install, Navi must build the **place index** (search names for
+From / Via / To) and, on the local-bake path, the **indexed routing packs**.
+Both scan the full region file and can run for many minutes on a large
+extract. That is expected; leave the app open or return to it later.
 
 **Nothing to index → no indexing UI.** Cold start and Tools do **not** start
 place-index / pack convert (and do not show an “In progress” indexing footer)
@@ -453,17 +511,17 @@ these SD / internal totals.
 
 ### Multi-region download order
 
-When you request more than one region, Navi downloads and indexes them
-**sequentially** (never in parallel across regions):
+When you request more than one region, Navi downloads them
+**sequentially** (never in parallel across regions). On the MWM path that is
+a sequence of leaf installs, not on-device indexing.
 
 1. **Priority:** the region that contains the device's current GPS fix runs
    first (if that region is in the request set). Remaining regions keep the
    order they were requested.
 2. **Per region:** product **Download region** normally follows the
    **CoMaps / MWM** handoff (install offline `.mwm` leaves). The
-   **pack-server path** below runs only when acquisition does **not** hand
-   off to MWM (for example classic pack install / local-bake). It is **not**
-   the usual path when MWM handles the region.
+   **pack-server / PBF path** below runs only when MWM cannot serve the
+   region. It is **not** the usual path when MWM handles the region.
 
    **Pack-server path** (when used): when the pack server is reachable and
    lists the region:
@@ -501,18 +559,18 @@ that is when the region becomes usable for pack-server routing and search.
 Pack-server installs skip on-device **routing pack** rebuild (packs are
 already baked) and skip the full Geofabrik extract when place-source is
 available. On the fallback path (server unreachable, not published, or
-place-source missing), or when **Download region + build place index**
-saved a Geofabrik extract, the place index is built from that extract
-instead. That is not the map picture on screen (basemap tiles) and not the
-raw `.osm.pbf` file itself alone — routing uses the packs; search uses the
-place index.
+place-source missing), or when the PBF fallback saved a Geofabrik extract,
+the place index is built from that extract instead. That is not the map
+picture on screen (basemap tiles) and not the raw `.osm.pbf` file itself
+alone — routing uses the packs; search uses the place index.
 
-Until the place index for a region is marked ready, planning may use the slower
-raw `.osm.pbf` path and place search omits that region. Tools shows progress as
-**Indexed maps** / **Place index** during those phases; when it says **Indexed
-maps: ready (pack-hit)**, the next plan uses the packs — typically about 1.5–2
-seconds on the reference tablet instead of tens of seconds. Live labels and
-percent for these jobs are listed under
+On that PBF fallback, until the place index for a region is marked ready,
+place search omits that region. Indexed planning also waits for routing packs
+and corridor skeletons. Tools shows progress as **Indexed maps** / **Place
+index** during those phases; when it says **Indexed maps: ready (pack-hit)**,
+the next fallback plan uses the packs — typically about 1.5–2 seconds on the
+reference tablet instead of tens of seconds. Live labels and percent for
+these jobs are listed under
 [Progress status box](#progress-status-box-pale-yellow).
 
 If you leave or force-stop the app mid-download, the next launch resumes from
@@ -604,28 +662,36 @@ Every process that drives this progress UI:
 
 | Process | How you start it | Typical labels you will see | Where else it appears |
 |---|---|---|---|
-| **Download region (pack-server path)** — only when acquisition does not hand off to MWM | Tools → region chip → **Download region** (classic pack path) | **Checking pack server…** → **Fetching packs…** / **Installing packs…** → basemap (**Downloading map tiles…** / **Planning extract…** / **Writing map archive…**) → **Place index** from place-source → (**usable** / **Place index ready**). Full Geofabrik extract only on fallback | Tools region-download progress line; basemap/DEM-style labels may also show on the PMTiles line |
-| **Download region (local bake)** — blue / default button when packs are missing or the server is down | Tools → **Download region + build place index** | **Downloading region…** (or **Resuming…**) with byte % → optional **Downloading elevation…** → basemap labels as above → **Building indexed maps…** → **Place index:** phases → (**usable**) | Same Tools progress line during the download |
-| **Place index** (search names) | Part of **Download region**, or a background rebuild after an OSM update / local PBF | **Place index: starting…** / **admin boundaries…** / **scanning ways…** / **scanning nodes…** / **named routes…** / **resolving context…** / **writing database…** / **Place index ready** (phase-based %) | Tools place-index line when *not* inside an active region download |
-| **Indexed maps convert** (routing packs) | Auto after local-bake downloads (before place index); **Tools → Rebuild indexed maps**; or when packs are stale | **Building indexed maps:** scanning bounds / graph tiling / **POI + barriers…** (~90%) / **wetlands…** (~95%) / **Indexed maps ready**; Tools idle text **Indexed maps: ready (pack-hit)** | Tools indexed-maps line; phase % jumps when a phase *starts*, not continuously inside the phase |
-| **Offline basemap only** (PMTiles extract) | Included in **Download region**; also covered when that job writes map-tile labels | **Downloading map tiles for region…**, **Planning extract…**, **Writing map archive…** | Tools PMTiles progress line when those labels are active |
+| **Download region (MWM path)** — current product default | Tools → region chip → **Download region** | **Downloading maps** with live percent while CoMaps leaves and sidecars transfer; **Maps ready** when the session reopens | Tools region-download progress line |
+| **Download region (pack-server path)** — only when MWM cannot hand off and classic packs are still listed | Classic pack / Geofabrik queue | **Checking pack server…** → **Fetching packs…** / **Installing packs…** → basemap (**Downloading map tiles…** / **Planning extract…** / **Writing map archive…**) → **Place index** from place-source → (**usable** / **Place index ready**). Full Geofabrik extract only if place-source is missing | Tools region-download progress line; basemap/DEM-style labels may also show on the PMTiles line |
+| **Download region (PBF fallback / local bake)** — when the MWM server is down, the region is unmapped, or acquisition soft-falls to Geofabrik | Same **Download region** after the MWM miss, or the classic background queue | **Downloading region…** (or **Resuming…**) with byte % → optional **Downloading elevation…** → basemap labels as above → **Building indexed maps…** → **Place index:** phases → (**usable**) | Same Tools progress line during the download |
+| **Place index** (search names) | PBF fallback only: part of classic **Download region**, or a background rebuild after an OSM update / local PBF | **Place index: starting…** / **admin boundaries…** / **scanning ways…** / **scanning nodes…** / **named routes…** / **resolving context…** / **writing database…** / **Place index ready** (phase-based %) | Tools place-index line when *not* inside an active region download |
+| **Indexed maps convert** (routing packs) | PBF fallback only: auto after local-bake downloads (before place index); classic **Rebuild indexed maps**; or when packs are stale | **Building indexed maps:** scanning bounds / graph tiling / **POI + barriers…** (~90%) / **wetlands…** (~95%) / **Indexed maps ready**; Tools idle text **Indexed maps: ready (pack-hit)** | Tools indexed-maps line; phase % jumps when a phase *starts*, not continuously inside the phase |
+| **Offline basemap only** (PMTiles extract) | PBF fallback **Download region**; also covered when that job writes map-tile labels | **Downloading map tiles for region…**, **Planning extract…**, **Writing map archive…** | Tools PMTiles progress line when those labels are active |
 | **Terrain DEM** | Tools → **Download terrain DEM (Mapterhorn)** | **Downloading terrain DEM…** with byte % | Tools PMTiles/DEM progress line; Pause / Resume / Cancel apply to this job |
 | **Plan route** | Route panel → **Plan route** | **Loading map data for this route…** / **Combining map data from multiple regions…** / **Planning route:** indexing area, reading roads, loading geometry, linking graph, break stops, done | Progress line + bar under **Plan route**; orange top banner **Planning route…** (Cancel); status chip |
 | **Recalculate / off-route replan** | Auto (motor) or confirm (hiking) after leaving the route | Same plan labels; UI title **Recalculating route…** | Orange top banner with Cancel; status chip |
-| **Apply pending OSM update** | Tools → **Check for OSM updates** then **Apply pending OSM update** | **Download in progress…**, then **Map data updated. Preparing search and routes in the background.** (place index + indexed maps continue as above) | Status chip / Tools status |
+| **Apply pending OSM update** | PBF fallback Tools → **Check for OSM updates** then **Apply pending OSM update** | **Download in progress…**, then **Map data updated. Preparing search and routes in the background.** (place index + indexed maps continue as above) | Status chip / Tools status |
 
 **Related but not percent chips:** the red **SIMULATING** banner is only for route simulation playback. Short one-shot messages (settings saved, profile changed, and so on) use the same chip briefly without a lasting percent.
 
-**Be patient.** Place index and indexed-map convert on a large region can run for many minutes; the percent may sit still during a long phase. That is expected — see [Indexing](#indexing-background-after-download) and [Known issues](#known-issues).
+**Be patient.** On the PBF fallback, place index and indexed-map convert on a
+large region can run for many minutes; the percent may sit still during a long
+phase. That is expected — see [Indexing](#indexing-background-after-download)
+and [Known issues](#known-issues).
 
 ## Leaving a downloaded region
 
-A region download (OSM extract + indexed packs) and the offline basemap only
-cover that extract’s area. Navi does **not** silently invent roads or tiles
-outside it.
+A region download only covers that region's MWM leaves (or, on the PBF
+fallback, that extract and its indexed packs). Navi does **not** silently
+invent roads or tiles outside it.
 
-**Planning a trip that leaves your data.** Before **Plan route**, From / Via /
-To are checked against the bounding boxes of downloaded Geofabrik extracts.
+**Planning a trip that leaves your data.** On the current MWM path, Plan uses
+the installed CoMaps leaves. If the route needs leaves that are not on the
+device, planning stops with **Missing maps** and offers those leaves.
+
+On the PBF fallback, From / Via / To are checked against the bounding boxes of
+downloaded Geofabrik extracts.
 
 - If any waypoint is outside every downloaded area, planning is **blocked**
   (no partial or guessed route).
@@ -645,8 +711,11 @@ To are checked against the bounding boxes of downloaded Geofabrik extracts.
 **Already navigating.** There is no continuous “you left the map” fence while
 you drive.
 
-- **Basemap:** tiles stop where the downloaded Protomaps region ends (or you
-  fall back to online Liberty if the network is available).
+- **Basemap:** on the current MWM path the picture comes from installed leaves
+  and overview maps. Zooming out still uses those maps; Navi does not invent
+  street detail outside installed coverage. On the PBF / MapLibre fallback,
+  tiles stop where the downloaded Protomaps region ends (or you fall back to
+  online Liberty if the network is available).
 - **Guidance:** keeps following the route you already planned while you stay
   on it.
 - **Off-route recalculation:** uses the local region extract again. Outside
@@ -659,18 +728,24 @@ no offline graph for new plans — not a soft fade-out.
 
 ## Why route planning can take a while
 
-Before Navi can search for a path, it **builds an area graph** for the corridor
-your trip needs: it loads the map tiles that cover the regions the route passes
-through and joins them into one routable network. That is normal preparation,
-not a hang — the progress line under **Plan route**, the orange top banner while
-planning, and the pale yellow status chip all explain what is happening (full
-label list: [Progress status box](#progress-status-box-pale-yellow)).
+On the current MWM path, Plan asks the open CoMaps session to route on the
+installed leaves. A short local trip is usually a few seconds. A long
+multi-leaf corridor can take longer while the session reads those maps. If
+leaves are missing, planning stops with **Missing maps**.
 
-Time depends on how much map data the corridor needs, not only on crow-flies
-distance:
+On the PBF fallback, before Navi can search for a path, it **builds an area
+graph** for the corridor your trip needs: it loads the map tiles that cover
+the regions the route passes through and joins them into one routable
+network. That is normal preparation, not a hang — the progress line under
+**Plan route**, the orange top banner while planning, and the pale yellow
+status chip all explain what is happening (full label list:
+[Progress status box](#progress-status-box-pale-yellow)).
+
+Time on that fallback depends on how much map data the corridor needs, not
+only on crow-flies distance:
 
 - A **short local** trip inside one downloaded region typically plans in a
-  **few seconds**.
+  **few seconds** once packs and skeletons are ready.
 - A **long** corridor (large bounding box / generous search pad) loads more
   tiles from that region and can take **longer**, even when From and To look
   close on a map.
@@ -680,9 +755,9 @@ distance:
   current devices for long cross-region corridors — still the same kind of
   work as a single-region plan, just more tiles.
 
-If a needed region is not downloaded, planning stops with **Map data needed**
-instead of trying to parse a whole-country extract. Download the missing
-region in Tools, then plan again.
+If a needed PBF region is not downloaded, planning stops with **Map data
+needed** instead of trying to parse a whole-country extract. Download the
+missing region in Tools, then plan again.
 
 ## How to use
 
@@ -712,9 +787,9 @@ stage labels are documented under [Progress status box](#progress-status-box-pal
 `maxspeed:practical`, then posted `maxspeed`, then `maxspeed:advisory`, then a
 highway-class fallback. `minspeed` floors motor ETA and excludes those edges
 from foot/bicycle access. Live HUD / speed-camera limits still honour
-`maxspeed:conditional` against local time. Graph packs are **format v7** for
-these fields — use **Tools → Rebuild indexed maps** (or re-download) if an
-older pack is still installed.
+`maxspeed:conditional` against local time. On the PBF fallback, graph packs
+must be **format v8 or v9**; older packs are not installed and that path
+falls back until the region is rebuilt.
 
 **Eco vs shortest.** Shortest ignores hills. Eco makes steep climbs “cost” more.
 Electric modes get some credit for downhill recovery. On installed graph packs,
@@ -743,6 +818,13 @@ isolines; **3D (experimental)** draws hillshade. They are independent — either
 both, or neither. Both use the same Mapterhorn DEM (online tiles, or
 **Download terrain DEM** for offline). Interval ladder, index labels, and
 flat-terrain limits: [`docs/map-styles.md`](docs/map-styles.md#elevation-contour-lines-opt-in-independent-of-hillshade).
+
+**Map day and night.** Tap the top bar. The default is **Automatic by sunrise
+and sunset at the current position**: daylight at the GPS fix uses the light
+map; after sunset the map uses the dark style. With no fix, local hours 07–17
+count as day. **Follow system setting** is opt-in. A phone left in system dark
+mode still gets a day map in daylight under the automatic default. Menus stay
+on the light app chrome.
 
 **Places.** Search fills From / Via / To. What counts as a hut, rest area, and so
 on is documented in [`docs/poi.md`](docs/poi.md).
@@ -795,6 +877,12 @@ region (not re-parsed every GPS tick). Detail:
 [`docs/road-signs.md`](docs/road-signs.md),
 [`docs/route-simulation.md`](docs/route-simulation.md).
 
+**Weather overlay.** Opt-in under Map or Tools → Plugins. The HUD chip near
+the map stays visible at every zoom. Nested **Show weather symbols on map**
+draws regional fill-style icons when you zoom the map **out** to zoom 12 or
+lower; zooming in hides them. Turning Weather overlay off also turns the map
+symbols off.
+
 # Settings
 
 **Language:** the app chrome is **English only** today. There is no language
@@ -826,7 +914,8 @@ display choices in app preferences).
 | **3D (experimental)** | Optional hill shading on the map (independent of contours) |
 | **Contours** | Opt-in elevation isolines from the Mapterhorn DEM (independent of 3D; off by default) |
 | **Map tilt** | Tip the camera (0° / 35° / 45° / 60°) |
-| **Plugins** | Per-plugin enable toggles (Weather overlay + optional map city symbols; Nearby attractions + optional hide hours-unknown; DATEX; all off by default) |
+| **Map day and night** | Default **Automatic by sunrise and sunset at the current position** (light map in daylight even if the phone UI is dark). **Follow system setting** mirrors Android night mode. Switches the MWM map style |
+| **Plugins** | Per-plugin enable toggles (Weather overlay + optional map city symbols; Nearby attractions + optional hide hours-unknown; DATEX; IMU; CAT radio; Right-to-roam camping; all off by default) |
 
 ### Drive / vehicle (tap bottom status)
 
@@ -861,16 +950,17 @@ downloads).
 
 | Setting / action | Plain meaning |
 |---|---|
-| **Download region / basemap / DEM** | Offline map data (see [What you need to download](#what-you-need-to-download)). Progress labels and percent: [Progress status box](#progress-status-box-pale-yellow) |
-| **Pause / Resume / Cancel** | Control an in-progress download. Region downloads also **resume after a force-stop** (HTTP Range from the `.partial` file) instead of starting over |
-| **Check for OSM updates** / **Apply pending** | Opt-in refresh; never silent auto-download |
-| **Weekly update reminder** | Optional nag only — does not download by itself |
+| **Download region / DEM** | Offline MWM maps, plus optional Mapterhorn DEM (see [What you need to download](#what-you-need-to-download)). Progress labels and percent: [Progress status box](#progress-status-box-pale-yellow) |
+| **Pause / Resume / Cancel** | Control an in-progress download. PBF fallback region downloads also **resume after a force-stop** (HTTP Range from the `.partial` file) instead of starting over |
+| **Map storage / Update maps** | MWM path: list installed leaves and apply a newer catalog when you ask |
+| **Check for OSM updates** / **Apply pending** | PBF fallback only; opt-in refresh; never silent auto-download |
+| **Weekly update reminder** | Classic path only — optional nag; does not download by itself |
 | **Diagnostic logging** | **Debug toggle** (off by default). When **on**, Navi appends a pipe-delimited **session log** on the device so you can diagnose planning, GPS, and setting changes without `adb logcat`. When **off**, no new session file is written and native per-stage route-plan timing stays gated off |
 | **Export diagnostic log** | Opens the Android share sheet for the latest session file (or tells you to turn logging on first) |
-| **Weather overlay** | Opt-in internet weather under **Plugins** (off by default). Shows a HUD chip near your position with fill-style icons; MET Norway primary, Open-Meteo failover; throttled ~45 min; last-known cache when offline |
+| **Weather overlay** | Opt-in internet weather under **Plugins** (off by default). Shows a HUD chip near your position with fill-style icons at every zoom; MET Norway primary, Open-Meteo failover; throttled ~45 min; last-known cache when offline |
 | **Nearby attractions** | Opt-in under **Plugins** (off by default). Quiet top-right chip for attractions / fishing / craft alcohol ahead in an 850 m cone; hides known-closed venues; optional “Hide when hours unknown” |
 | **DATEX road situations** | Opt-in under **Plugins** (off by default). Live feed via navi-server is **Norway / NPRA only** today |
-| **Show weather symbols on map** | Independent toggle under Plugins / Weather overlay (also off by default). When both are on, draws regional weather icons at zoom ≤ 12 (settlements, island nodes, peaks, mountain passes; soft cap 48, 56 px spacing, priority thinning). Turning Weather overlay off clears map symbols too |
+| **Show weather symbols on map** | Nested toggle under Plugins / Weather overlay (also off by default). When both are on, **zoom the map out** to zoom 12 or lower to see regional weather icons (settlements, island nodes, peaks, mountain passes; soft cap 48, 56 px spacing, priority thinning). Zooming in above 12 hides them. Turning Weather overlay off clears map symbols too |
 
 **What the diagnostic log is for:** bug reports, planning timing (`ROUTE_PLAN` /
 `ROUTE_PLAN_STAGES`), and confirming toggles/settings on real hardware. It is
@@ -935,8 +1025,9 @@ conditions.
   is detected via cross-track distance. The approach box shows **Off route**
   instead of turn distances that would be wrong. Motor profiles auto-replan
   after a short sustained debounce; **Hiking asks first** (trail wander is often
-  intentional). Recalculation uses the same planner as Plan (pack-hit when packs
-  are ready; otherwise the slower PBF fallback) — see [Known issues](#known-issues)
+  intentional). Recalculation uses the same planner as Plan (MWM / CoMaps on
+  the current path; pack-hit or the slower PBF fallback only when that classic
+  planner is active) — see [Known issues](#known-issues)
   and [`docs/route-simulation.md`](docs/route-simulation.md#guidance).
 - Wild-camping distance defaults follow a Norway-oriented “right to roam” idea
   and **may not apply in other countries**. On the map, accepted suggestions are
@@ -957,20 +1048,20 @@ device:
 | Piece | Minimum / practical note |
 |---|---|
 | **CPU** | **8 cores**, about **2 GHz** class |
-| **RAM** | **4 GB**. Prefer **regional** extracts on that class; whole large countries in one go are often too heavy. On the reference SM-P613 (~3.5 GB total), region **use** is fine via pack-hit or PBF fallback; **background pack conversion** still has thin system memory margin — see [Known issues](#known-issues). |
-| **Storage** | Leave room for the region file, place index, offline basemap, optional DEM, and indexed packs — often several GB for a region. Example pack payloads (car+foot only): Østlandet **2.43 GiB**, Niedersachsen **2.76 GiB**, Bremen **0.08 GiB** — see [Pack on-disk size](#pack-on-disk-size-budget-storage). |
-| **GPU** | MapLibre GLES is the default path (verified on SM-P613 Adreno and Pixel 9a Mali). |
+| **RAM** | **4 GB**. Prefer **regional** downloads on that class; whole large countries in one go are often too heavy. On the reference SM-P613 (~3.5 GB total), MWM region **use** is fine. The PBF fallback **background pack conversion** still has thin system memory margin — see [Known issues](#known-issues). |
+| **Storage** | On the current path, leave room for the MWM leaves and sidecars (a nine-region German corridor used about **2.2 GB**). On the PBF fallback, also budget the Geofabrik extract, place index, offline basemap, optional DEM, and indexed packs. Classic pack payloads (car+foot only): Østlandet **2.43 GiB**, Niedersachsen **2.76 GiB**, Bremen **0.08 GiB** — see [Pack on-disk size](#pack-on-disk-size-budget-storage). |
+| **GPU** | Current product builds draw the map with the CoMaps drape. MapLibre GLES remains the classic path (verified on SM-P613 Adreno and Pixel 9a Mali). |
 
-Mitigations already in the design: regional downloads by default, preprocess-once
-indexed packs (background convert after download; region usable immediately via
-bbox/PBF fallback), and worker pools that leave room for the UI. Details:
-[`docs/indexed-map-format-plan.md`](docs/indexed-map-format-plan.md) and
-[`docs/architecture.md`](docs/architecture.md).
+Mitigations already in the design: regional MWM downloads by default, and on
+the PBF fallback preprocess-once indexed packs plus corridor skeletons.
+Details: [`docs/indexed-map-format-plan.md`](docs/indexed-map-format-plan.md)
+and [`docs/architecture.md`](docs/architecture.md).
 
-**Planning latency note:** when indexed packs are ready, motor pack-hit plans are
-typically ~1.5–2 s on the reference tablet. Cold / missing-pack fallback is still
-dominated by sequential `.osm.pbf` loads (graph build + POI/barrier), not A*
-itself — see [Known issues](#known-issues) and reproduce with
+**Planning latency note:** MWM plans use the open CoMaps session. On the PBF
+fallback, motor pack-hit plans are typically ~1.5–2 s on the reference tablet
+once packs and skeletons are ready. Cold missing-pack PBF loads are still
+dominated by sequential `.osm.pbf` work, not A* itself — see
+[Known issues](#known-issues) and reproduce with
 [Tools → Diagnostic logging](docs/debugging.md#3b-diagnostic-session-log-on-device-file)
 (`ROUTE_PLAN` / `ROUTE_PLAN_STAGES`).
 
@@ -991,6 +1082,9 @@ mock GPS at the start):
 ![Map 3D hillshade](docs/images/map-3d.png)
 
 ![Map dark](docs/images/map-dark.png)
+
+Dark map style from automatic sunrise/sunset, or from **Follow system
+setting** when Android night mode is on.
 
 Hiking `61.15619, 9.82965` → Haugseter fjellstue with unlocked/networked cabins
 and **3D** on:
@@ -1044,7 +1138,7 @@ Full gallery notes: [`docs/pictures.md`](docs/pictures.md) (Norwegian:
 | [`docs/future-proofing-audit-2026-07.md`](docs/future-proofing-audit-2026-07.md) | Tracked future-proofing / open risk items |
 | [`docs/indexed-map-format-plan.md`](docs/indexed-map-format-plan.md) | Phased evaluation of preprocess-once indexed routing maps |
 | [`docs/precomputed-index-and-route-cache.md`](docs/precomputed-index-and-route-cache.md) | Server / mirror of precomputed packs, commercial DB contrast, town-to-town route cache (direction; not shipped) |
-| [`docs/coverage.md`](docs/coverage.md) | Pack-server countries and subregions from `current.json` (TOC + region ids) |
+| [`docs/coverage.md`](docs/coverage.md) | Classic pack-server countries and subregions from the retired `current.json` catalog. Current product downloads use MWM leaves for the same Geofabrik-style paths |
 | [`docs/plugins.md`](docs/plugins.md) | Plugin host and roadmap (enable/disable; USB/Bluetooth I/O) |
 | [`docs/plugins/imu-plugin.md`](docs/plugins/imu-plugin.md) | IMU pitch / tilt / compass for a vehicle-mounted unit: level calibration (opt-in plugin) |
 | [`docs/tunnel-dead-reckoning.md`](docs/tunnel-dead-reckoning.md) | Host IMU-assisted tunnel / GNSS-gap dead reckoning (estimated mark, give-up, GPS hand-back) |
@@ -1061,11 +1155,13 @@ Per-PR GitHub Actions jobs and what each Rust / Kotlin test suite checks:
 
 # Plugins
 
-A sandboxed plugin host exists so future add-ons can run safely. **Most product
-plugins do not ship in the app yet** — that is intentional. Weather conditions
-and **Nearby attractions** (850 m look-ahead discovery cone) are available today
-via a **host-owned** UniFFI path (Map/Tools → Plugins; default **OFF**), not via
-a linked WASM guest. The **IMU** plugin (pitch / tilt / compass for a vehicle-mounted
+A sandboxed plugin host exists so future add-ons can run safely. Several
+product plugins ship opt-in (default **OFF**): Weather overlay (HUD chip at
+every zoom; optional map symbols when you zoom out to zoom 12 or lower),
+**Nearby attractions** (850 m look-ahead discovery cone), **IMU**, **CAT
+radio**, **DATEX**, and **Right-to-roam camping**. Weather and Nearby
+attractions use a **host-owned** UniFFI path (Map/Tools → Plugins), not a
+linked WASM guest. The **IMU** plugin (pitch / tilt / compass for a vehicle-mounted
 unit) is the exception: its wasm guest is built from source and staged into the APK
 like the camping guest, and Android `SensorManager` feeds it through UniFFI.
 Calibration: Find a level concrete surface, like the floor of your garage, then
@@ -1151,7 +1247,7 @@ Guest overview: [`plugins/CATS-plugin/README.md`](plugins/CATS-plugin/README.md)
 | [`docs/plugins/traffic-information.md`](docs/plugins/traffic-information.md) | Traffic data sourcing research (DATEX II limits, RTL-SDR TMC/TPEG) | **Not implemented** (research) |
 | [`docs/plugins/datex-plugin.md`](docs/plugins/datex-plugin.md) | DATEX road situations via navi-server (**Norway / NPRA only** today; default OFF). How to enable services + poll cadence on the server | **Implemented** (opt-in) |
 | [`docs/plugins/datex-npra-client.md`](docs/plugins/datex-npra-client.md) | NPRA DATEX II v3.1 pull client sketch (access, Basic Auth, endpoints; **not** used by the product APK — credentials stay on navi-server) | **Not implemented** (legacy sketch) |
-| [`docs/plugins/weather-plugin.md`](docs/plugins/weather-plugin.md) | Weather overlay — HUD chip + optional city map symbols (host UniFFI; WASM guest scaffolded, not linked into the product APK) | **Implemented** (opt-in) |
+| [`docs/plugins/weather-plugin.md`](docs/plugins/weather-plugin.md) | Weather overlay — HUD chip at every zoom, plus optional regional map symbols when you zoom out to zoom 12 or lower (host UniFFI; WASM guest scaffolded, not linked into the product APK) | **Implemented** (opt-in) |
 | [`docs/plugins/weather-icons-reference.md`](docs/plugins/weather-icons-reference.md) | What each weather icon slug means (fill style) | **Reference** (assets shipped with weather) |
 | [`docs/external-dashboards-clusters.md`](docs/external-dashboards-clusters.md) | How to integrate external dashboards / clusters over USB or JSON-UDP (OpenCluster, DevDash, FIS-Display); speed, maneuver + icon, distance, eco, IMU; fuel L/mil reserved | **Implemented** (opt-in; fuel leaves reserved) |
 | [`docs/plugins/instrument-cluster-agl-spec.md`](docs/plugins/instrument-cluster-agl-spec.md) | VSS / Kuksa.val + `navi.cluster.v1` export plugin detail | **Implemented** (USB AOA / JSON-UDP / Kuksa TCP bridge) |
@@ -1446,10 +1542,11 @@ or update.
 
 | Data | Source | Used for |
 |---|---|---|
-| Roads & places | OpenStreetMap via Geofabrik `.osm.pbf` | Routing and search |
-| Map updates | Geofabrik diffs / fresh extract | Opt-in refresh only |
+| Roads, places, and map picture | CoMaps / MWM leaves and Navi sidecars (current path) | Routing, search, and the offline map |
+| PBF fallback extract | OpenStreetMap via Geofabrik `.osm.pbf` | Routing and search when MWM cannot be fetched |
+| Map updates | MWM catalog update, or Geofabrik diffs on the fallback | Opt-in refresh only |
 | Elevation | Public DEM tiles | Eco / hills; Mapterhorn DEM also drives hillshade and contours |
-| Map picture | OpenFreeMap Liberty (online) or Protomaps PMTiles (offline) | What you see on screen |
+| Classic map picture | OpenFreeMap Liberty (online) or Protomaps PMTiles (offline) | Fallback / older MapLibre path |
 | Position | Device GPS (or gpsd on Linux) | Where you are |
 | Icons | Mostly Navit-derived SVG; custom `leaf` / `speed_camera` | Markers and turns |
 
@@ -1537,15 +1634,17 @@ Country/region visual extracts can also be prepared with
   [`docs/bevensen-mobilehome-campaign.md`](docs/bevensen-mobilehome-campaign.md)
   (post-`corridor_ready` wall dominated by repeated `sweden-latest`
   `ferry_overlay` scans, not A*).
-- **Plugins:** content add-ons are intentionally not shipped yet, as they have
-  not been made.
+- **Plugins:** several product plugins ship opt-in (Weather overlay, Nearby
+  attractions, IMU, CAT radio, DATEX, Right-to-roam camping). Other listed
+  specs are still future work.
 - **UI polish:** the screens work but still need visual tidy-up on car displays.
 - **Moving icons:** drawn with a Compose overlay today; native map symbol layers
   are not the primary path yet.
-- **Map / GPU quirks:** some emulator and phone GPU setups have historically
-  crashed or washed out hillshade; the project defaulted to MapLibre GLES after
-  SM-P613 and Pixel 9a checks. Details in [`docs/map-styles.md`](docs/map-styles.md)
-  and [`docs/debugging.md`](docs/debugging.md).
+- **Map / GPU quirks:** current product builds draw the map with the CoMaps
+  drape. MapLibre GLES remains the PBF / classic fallback renderer after
+  SM-P613 and Pixel 9a checks. Some emulator and phone GPU setups have
+  historically crashed or washed out hillshade. Details in
+  [`docs/map-styles.md`](docs/map-styles.md) and [`docs/debugging.md`](docs/debugging.md).
 - **Screenshot-only lake fringe:** a soft blue rim around water can appear in
   captures but not while using the app live — see
   [`docs/map-styles.md`](docs/map-styles.md).
@@ -1598,8 +1697,9 @@ Country/region visual extracts can also be prepared with
   and use **Tools → Rebuild indexed maps** (or wait for background convert
   after download). Plan-button session logs now include `pack_hit` /
   `poi_pack_hit` and `ROUTE_PLAN_STAGES` (same as off-route recalculation).
-  Graph packs are **format v7** (OSM practical/advisory/minspeed and related
-  fields). Stale packs from an older format fall back to PBF until you rebuild.
+  Graph packs are **format v8 or v9** (OSM practical/advisory/minspeed and
+  related fields; v9 adds tunnel flags). Stale packs from an older format
+  fall back to PBF until you rebuild.
   Pixel UI multi-minute Espa→Atnbrufossen stalls (36 min / 193 s / 294 s /
   314555 ms) were a fixture-PBF pack-dir miss, not a planner bug — see
   [`docs/status.md`](docs/status.md) (2026-08-28). The UI status also warns
@@ -1628,17 +1728,18 @@ Country/region visual extracts can also be prepared with
   ready (fallback remains if packs are missing or still converting).
 - **Break timer ≠ trip ETA:** by design — see
   [Break timer vs trip ETA](#break-timer-vs-trip-eta).
-- **Overnight glacier safety vs basemap can disagree.** Hiking overnight
-  exclusion (`SAFETY_MIN_GLACIER_DISTANCE_M`, 1 km to glacier **polygon edge**)
-  reads Geofabrik `.osm.pbf` / the `.navi-poi-barrier` pack. Offline map ice fill
-  and glacier **name** labels come from a separately downloaded Protomaps
-  PMTiles extract. Those pipelines update independently (different Tools actions
-  and build dates). Confirmed on SM-P613 Ostlandet: PBF mtime vs PMTiles content
-  date differed, and at Gjende (OSM way `380644665`) pack geometry and basemap
-  `landuse.kind=glacier` tiles did not cover the same footprint. A tent site may
-  therefore be excluded near ice the map does not show (or vice versa). The plan
-  UI surfaces the reason explicitly (e.g. `Excluded: within 1 km of a glacier`)
-  so the decision stays legible when map and pack disagree. Future consideration
+- **Overnight glacier safety vs basemap can disagree.** On the PBF fallback,
+  hiking overnight exclusion (`SAFETY_MIN_GLACIER_DISTANCE_M`, 1 km to glacier
+  **polygon edge**) reads Geofabrik `.osm.pbf` / the `.navi-poi-barrier` pack.
+  Offline map ice fill and glacier **name** labels come from a separately
+  downloaded Protomaps PMTiles extract. Those pipelines update independently
+  (different Tools actions and build dates). Confirmed on SM-P613 Ostlandet:
+  PBF mtime vs PMTiles content date differed, and at Gjende (OSM way
+  `380644665`) pack geometry and basemap `landuse.kind=glacier` tiles did not
+  cover the same footprint. A tent site may therefore be excluded near ice
+  the map does not show (or vice versa). The plan UI surfaces the reason
+  explicitly (e.g. `Excluded: within 1 km of a glacier`) so the decision
+  stays legible when map and pack disagree. Future consideration
   (not built): optional “refresh basemap after OSM update” prompt. See
   [`docs/poi.md`](docs/poi.md) and [`docs/map-styles.md`](docs/map-styles.md).
 - **Finest contour interval on flat terrain is not fully verified.** At close
@@ -1646,11 +1747,12 @@ Country/region visual extracts can also be prepared with
   sites (DEM sample spacing vs isoline threshold). Mountainous areas (for
   example Gjendebu) are the regression site. Detail:
   [`docs/map-styles.md`](docs/map-styles.md#elevation-contour-lines-opt-in-independent-of-hillshade).
-- **Online Liberty has no named glacier labels.** OpenFreeMap Liberty /
-  OpenMapTiles expose ice as fill only (`landcover_ice`); there is no glacier
-  POI name path to style. Navi adds a dashed ice outline for visibility.
-  Offline Protomaps labels `pois.kind=glacier` from ~z12. Not a Navi Liberty
-  regression — see [`docs/map-styles.md`](docs/map-styles.md).
+- **Online Liberty has no named glacier labels.** On the PBF / MapLibre
+  fallback, OpenFreeMap Liberty / OpenMapTiles expose ice as fill only
+  (`landcover_ice`); there is no glacier POI name path to style. Navi adds a
+  dashed ice outline for visibility. Offline Protomaps labels
+  `pois.kind=glacier` from ~z12. Not a Navi Liberty regression — see
+  [`docs/map-styles.md`](docs/map-styles.md).
 - **Pilgrim stamp / credential offices have no stable OSM tag.** Official
   pilgrim centers (pilegrimspass / credencial stamp points) are tagged
   inconsistently: `tourism=information`+`information=office`, bare
