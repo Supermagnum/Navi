@@ -55,7 +55,7 @@ The crates used in the project is listed here:
     - [Adaptive speed warning](docs/plugins/adaptive-speed-warning-spec.md) — not implemented
     - [Nearby attractions (POI look-ahead)](docs/plugins/poi-lookahead-cone-spec.md) — implemented (opt-in)
     - [IMU (pitch / tilt / compass, mount calibration)](docs/plugins/imu-plugin.md) — implemented (opt-in; Map / Tools → Plugins)
-    - [LoRa convoy](docs/plugins/lora-convoy-spec.md) — not implemented
+    - [LoRa mesh party (Meshtastic)](docs/plugins/lora-mesh-party-spec.md) — planned, not implemented
     - [Voice guidance (turn-by-turn)](docs/voice-guidance.md) — not implemented
     - [Voice command](docs/plugins/voice-command.md) — not implemented
     - [Icons (where they live)](#icons-where-they-live) — documentation (assets in-repo)
@@ -1150,7 +1150,7 @@ Full gallery notes: [`docs/pictures.md`](docs/pictures.md) (Norwegian:
 | [`docs/plugins.md`](docs/plugins.md) | Plugin host and roadmap (enable/disable; USB/Bluetooth I/O) |
 | [`docs/plugins/imu-plugin.md`](docs/plugins/imu-plugin.md) | IMU pitch / tilt / compass for a vehicle-mounted unit: level calibration (opt-in plugin) |
 | [`docs/tunnel-dead-reckoning.md`](docs/tunnel-dead-reckoning.md) | Host IMU-assisted tunnel / GNSS-gap dead reckoning (estimated mark, give-up, GPS hand-back) |
-| [`docs/plugins/lora-convoy-spec.md`](docs/plugins/lora-convoy-spec.md) | LoRa convoy status over Meshtastic (Meshstick USB / BLE radio; not shipped) |
+| [`docs/plugins/lora-mesh-party-spec.md`](docs/plugins/lora-mesh-party-spec.md) | LoRa mesh party over Meshtastic: Navi map roster plus the regular Meshtastic app on a passenger phone (planned; not implemented) |
 
 See the `docs/` folder for more specialised topics (voice, APRS, ECU, formulas,
 and so on).
@@ -1268,7 +1268,7 @@ Guest overview: [`plugins/CATS-plugin/README.md`](plugins/CATS-plugin/README.md)
 | [`docs/plugins/adaptive-speed-warning-spec.md`](docs/plugins/adaptive-speed-warning-spec.md) | Spoken escalating overspeed (percentage tiers) | **Not implemented** |
 | [`docs/plugins/poi-lookahead-cone-spec.md`](docs/plugins/poi-lookahead-cone-spec.md) | Nearby attractions look-ahead cone (host UniFFI + quiet HUD; WASM scaffold; default OFF) | **Implemented** (opt-in) |
 | [`docs/plugins/imu-plugin.md`](docs/plugins/imu-plugin.md) | IMU pitch / tilt / compass for a vehicle-mounted unit, level calibration (wasm guest staged into the APK, Android sensor bridge; default OFF). Calibration: Find a level concrete surface, like the floor of your garage, then tap Calibrate. The unit will then use the current values as level. | **Implemented** (opt-in) |
-| [`docs/plugins/lora-convoy-spec.md`](docs/plugins/lora-convoy-spec.md) | LoRa convoy status over Meshtastic — Meshstick USB SX1262 stick or BLE node; location/speed/fuel/charge | **Not implemented** |
+| [`docs/plugins/lora-mesh-party-spec.md`](docs/plugins/lora-mesh-party-spec.md) | LoRa mesh party over Meshtastic — Navi shows other members (name, position, last heard); passenger phone uses the regular Meshtastic app on its own node | **Planned** (not implemented) |
 | [`docs/voice-guidance.md`](docs/voice-guidance.md) | Turn-by-turn spoken maneuver guidance — pre-recorded clips only; distinct from [`docs/plugins/voice-command.md`](docs/plugins/voice-command.md) | **Not implemented** |
 | [`docs/plugins/voice-command.md`](docs/plugins/voice-command.md) | Spoken navigate / save-place / nearest-POI alternative (on-device ASR/TTS). Distinct from turn-by-turn [`docs/voice-guidance.md`](docs/voice-guidance.md) | **Not implemented** |
 | [Icons (where they live)](#icons-where-they-live) | Map/turn/POI/status icon paths and licences — see [`docs/icons.md`](docs/icons.md) | **Documentation** (assets in-repo) |

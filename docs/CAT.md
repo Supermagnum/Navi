@@ -6,9 +6,9 @@ driving. Guest logic lives in `plugins/CATS-plugin/` (wasmtime); radio I/O and
 never-transmit enforcement live in the host (`navi-cat`).
 
 Vehicle / energy telemetry is separate: see [`ECU.md`](ECU.md). Plugin overview:
-[`plugins.md`](plugins.md). LoRa convoy status uses the same client/display
-split (Navi does not implement the RF layer) over Meshtastic BLE:
-[`plugins/lora-convoy-spec.md`](plugins/lora-convoy-spec.md).
+[`plugins.md`](plugins.md). The planned LoRa mesh party plugin uses the same
+client/display split (Navi does not implement the RF layer) over Meshtastic:
+[`plugins/lora-mesh-party-spec.md`](plugins/lora-mesh-party-spec.md).
 
 ---
 

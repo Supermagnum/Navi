@@ -161,7 +161,7 @@ the link and push snapshots into core; a future WASM guest then only calls
 `ecu_read` / `cat_vfo_set` / `ebike_telemetry_read`-class imports.
 
 Specs that need a cable or radio (**ECU**, **CAT**, **ebike_telemetry**,
-**lora_convoy**, APRS TNC, future instruments) must document which
+**mesh_party**, APRS TNC, future instruments) must document which
 transport(s) they use and that they honour enable/disable (sessions closed
 when off).
 
@@ -322,8 +322,8 @@ Auto-tune summary (full detail in CAT.md): if a NFM amateur repeater is within
 **150 km**, resolve output frequency, shift/offset, and CTCSS/DCS, then program
 **VFO 1** only.
 
-Same client/display split as the planned LoRa convoy plugin (Navi does not
-implement the RF/mesh layer): [`plugins/lora-convoy-spec.md`](plugins/lora-convoy-spec.md).
+Same client/display split as the planned LoRa mesh party plugin (Navi does not
+implement the RF/mesh layer): [`plugins/lora-mesh-party-spec.md`](plugins/lora-mesh-party-spec.md).
 
 ### 5. ECU / EV telemetry (`ecu`)
 
@@ -448,17 +448,17 @@ implement the RF/mesh layer): [`plugins/lora-convoy-spec.md`](plugins/lora-convo
 | **Proposed caps** | `road_speed_state_read` (new), `voice_speak` / `voice_pack_query`, `alert_sound_play`, `plugin_kv` / `storage`, `admin_region_read` (optional), `log` |
 | **Notes** | Spec only — not implemented. Motor profiles only. Not a ticket predictor. HUD chrome stays display-only. |
 
-### 15. LoRa convoy status (`lora_convoy` / `convoy`)
+### 15. LoRa mesh party (`mesh_party` / `party`)
 
 | | |
 |---|---|
-| **Benefit** | Share location, speed, fuel, and vehicle battery charge across a convoy over a LoRa mesh so low fuel is visible to the rest of the group without requiring direct radio range |
-| **Docs** | [`plugins/lora-convoy-spec.md`](plugins/lora-convoy-spec.md) — Meshtastic client/display split (same shape as CAT), private-portnum `VehicleStatus`, two independent BLE sessions (radio vs Android companion), seq/stale table |
-| **Host duties** | BLE central to a Meshtastic-flashed node (`meshtastic` crate, `bluetooth-le` + `tokio`); separate BLE session for passenger Android GATT writes; encode/decode; `convoy_store`; overlay + warn thresholds; close both sessions on disable |
-| **Guest duties** | Optional: chip formatting / list sort after wasmtime gate; must not open BLE |
-| **Proposed caps** | `accessory_*` (two BLE sessions), `convoy_status_read` (new), `position_read`, `ecu_read` / `ebike_telemetry_read` (optional onboard), `plugin_kv` / `storage`, `log` |
-| **Safety** | Driver does not enter fuel/battery on the Navi device while moving — companion is passenger-operable. Mesh TX only while the plugin is enabled. Informational overlay, not collision avoidance. |
-| **Notes** | Spec only — not implemented. Navi never talks to raw LoRa modules. Recommended radio: [**Meshstick**](https://www.elecrow.com/meshstick-usb-to-spi-sx1262-tcxo-lora-usb-stick-usb-plug-and-play-meshtastic-lora-mesh-node.html) USB SX1262 TCXO stick (USB head units; unique identity, traceability, flat mount face) or BLE Meshtastic boards (tablets). Text messaging is a later arm on the same PortNum dispatch. |
+| **Benefit** | Show other party members on the Navi map (name, position, last heard) over a Meshtastic LoRa mesh, together with the regular Meshtastic app on a passenger phone |
+| **Docs** | [`plugins/lora-mesh-party-spec.md`](plugins/lora-mesh-party-spec.md) — planned, not implemented. Same client/display split as CAT. Navi connects to its own Meshtastic node. The passenger phone runs the regular Meshtastic app against a separate node on the same channel. One Bluetooth connection per node; the two apps do not share a node. |
+| **Host duties** | BLE or USB session to **Navi's** Meshtastic node only (`meshtastic` crate, `bluetooth-le` + `tokio`); decode `NodeInfo` and `Position`; `party_roster`; map overlay; close the session on disable |
+| **Guest duties** | Optional: marker / label formatting after wasmtime gate; must not open BLE or USB |
+| **Proposed caps** | `accessory_*` (one session to Navi's node), `party_roster_read` (new), `plugin_kv` / `storage`, `log` |
+| **Safety** | Driver never types or interacts with the plugin. Setup, pairing, channel settings, and messages are the passenger's task on the phone or before driving. While driving, Navi only displays information and needs no confirmation from the driver. Informational overlay, not collision avoidance. |
+| **Notes** | Planned — not implemented. Navi never talks to raw LoRa modules. Recommended Navi radio: [**Meshstick**](https://www.elecrow.com/meshstick-usb-to-spi-sx1262-tcxo-lora-usb-stick-usb-plug-and-play-meshtastic-lora-mesh-node.html) USB SX1262 TCXO stick (USB head units; unique identity, traceability, flat mount face) or a BLE Meshtastic board. The passenger phone uses its own node. Messages stay in the Meshtastic app. |
 
 ### 16. POI look-ahead cone (`poi_lookahead` / `poi_cone`)
 
@@ -502,7 +502,7 @@ implement the RF/mesh layer): [`plugins/lora-convoy-spec.md`](plugins/lora-convo
 | `alert_sound_catalog` | List bundled + user override alert sound files |
 | `road_speed_state_read` | Speed, applicable limit, HUD overspeed flag, highway class, profile (adaptive speed warning) |
 | `accessory_list` / `accessory_open` / `accessory_read` / `accessory_write` / `accessory_close` | Host-mediated **USB** and **Bluetooth** (SPP/BLE) I/O for hardware plugins |
-| `convoy_status_read` | Last-known convoy table (position, speed, fuel/battery, seq, stale) for LoRa convoy UI |
+| `party_roster_read` | Last-known party roster (name, position, last heard) for the LoRa mesh party UI |
 | `plugin_list` / `plugin_set_enabled` | Host-owned inventory and per-plugin enable/disable (UI + persistence) |
 
 Add a capability to `plugin-host` `Capability` enum + HostApi **before** shipping
