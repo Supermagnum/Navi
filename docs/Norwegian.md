@@ -24,18 +24,20 @@ Resultater på enhet og emulator:
 oppdateringer via F-Droid-klienten.
 
 **Installer den signerte release-APK-en (sideload / testere).** Last ned og
-sideloade [`compiled/navi-release.apk`](../compiled/navi-release.apk) — en
-**riktig signert, installerbar release-APK** (upload-nøkkel; ikke debug-bygget).
-Gjeldende `dev`-sideload: **0.5.17-beta** (`versionName` 0.5.17-beta,
+sideloade
+[`navi-release.apk`](https://github.com/Supermagnum/Navi/releases/download/v0.5.17-beta/navi-release.apk)
+fra
+[v0.5.17-beta GitHub Release](https://github.com/Supermagnum/Navi/releases/tag/v0.5.17-beta)
+— en **riktig signert, installerbar release-APK** (upload-nøkkel; ikke
+debug-bygget). Gjeldende sideload: **0.5.17-beta** (`versionName` 0.5.17-beta,
 `versionCode` 52; matcher `app/build.gradle.kts`). F-Droid-klientens foreslåtte
-versjon kan ligge bak — se [F-Droid](#f-droid). Last ned fra
-[`dev`-grenen](https://github.com/Supermagnum/Navi/tree/dev/compiled)
-(siste testerbygg).
+versjon kan ligge bak — se [F-Droid](#f-droid). Siste testerfiler:
+[GitHub Releases](https://github.com/Supermagnum/Navi/releases/latest).
 Android validerer
 APK-signeringen ved installasjon; de separate GPG-filene
-([`compiled/SHA256SUMS`](../compiled/SHA256SUMS),
-[`compiled/SHA256SUMS.asc`](../compiled/SHA256SUMS.asc)) er valgfri proveniens
-— ikke erstatning for APK-signering. Installasjon:
+([`SHA256SUMS`](https://github.com/Supermagnum/Navi/releases/download/v0.5.17-beta/SHA256SUMS),
+[`SHA256SUMS.asc`](https://github.com/Supermagnum/Navi/releases/download/v0.5.17-beta/SHA256SUMS.asc))
+er valgfri proveniens — ikke erstatning for APK-signering. Installasjon:
 [Installer en forhåndsbygd APK](#installer-en-forhåndsbygd-apk).
 
 **Oversettere ønskes.** UI-språkpakker er spesifisert, men ikke levert (bare
@@ -52,9 +54,10 @@ før den pluginen finnes.
 **Hvordan bidra:** testere, dokumentasjon, oversettelser og kode starter i
 [`CONTRIBUTING.md`](CONTRIBUTING.md) (engelsk). Den siden forklarer hvordan du
 **forker repoet og jobber på `dev`** (ikke `main`), grunnleggende GitHub-bruk
-(klone din fork, synke med upstream, åpne pull request mot `dev`), og hva slags
-hjelp som er nyttig. Testere kan følge sjekklisten over og åpne et issue; du
-trenger ikke skrive kode.
+(klone din fork, synke med upstream, åpne pull request mot `dev`),
+plugin-isolasjon, fuzzing-krav, testresultater i PR, og hva slags hjelp som er
+nyttig. Testere kan følge sjekklisten over og åpne et issue; du trenger ikke
+skrive kode.
 
 ## Innhold
 
@@ -77,6 +80,7 @@ trenger ikke skrive kode.
 11. [Plugins](#plugins)
     - [Ikoner (hvor de ligger)](#ikoner-hvor-de-ligger)
 12. [Kodestandarder og bidrag](#kodestandarder-og-bidrag)
+    - [Bidragsguide](#bidragsguide)
 13. [Bygge og installere](#bygge-og-installere)
     - [F-Droid](#f-droid)
     - [Installer en forhåndsbygd APK](#installer-en-forhåndsbygd-apk)
@@ -88,7 +92,8 @@ trenger ikke skrive kode.
 Mer detalj ligger i lenkede dokumenter (arkitektur, lastebilhvile, kartstiler,
 feilsøking osv.). For å bidra, start med
 [`CONTRIBUTING.md`](CONTRIBUTING.md) (engelsk): fork fra **`dev`**,
-GitHub-grunnlag, og hva du kan jobbe med.
+GitHub-grunnlag, hva du kan jobbe med, og
+[Bidragsguide](#bidragsguide) (plugin-isolasjon, fuzzing og testresultater i PR).
 
 # Hva dette er
 
@@ -141,8 +146,9 @@ Bruk F-Droid-klienten når du kan. **Foreslått** versjon på pakkesiden kan
 ligge bak GitHub-sideload: ved siste sjekk (2026-12-24) foreslo
 F-Droid-indeksen **0.5.13-beta** (`versionCode` **48**), mens
 `app/build.gradle.kts` på `main` er **0.5.17-beta** (`versionCode`
-**52**). Committet [`compiled/navi-release.apk`](../compiled/navi-release.apk)
-er oppdatert til å matche. Sideload-steg:
+**52**). GitHub Release-sideloaden
+[`navi-release.apk`](https://github.com/Supermagnum/Navi/releases/download/v0.5.17-beta/navi-release.apk)
+matcher den versjonen. Sideload-steg:
 [Installer en forhåndsbygd APK](#installer-en-forhåndsbygd-apk).
 
 # Funksjoner
@@ -625,7 +631,8 @@ Fullt galleri: [`bilder.md`](bilder.md) (engelsk:
 
 | Dokument | Hva det er til |
 |---|---|
-| [`CONTRIBUTING.md`](CONTRIBUTING.md) | Hvordan bidra (engelsk): fork fra **`dev`**, GitHub-grunnlag (PR mot `dev`), testing, docs, plugins, CI |
+| [`CONTRIBUTING.md`](CONTRIBUTING.md) | Hvordan bidra (engelsk): fork fra **`dev`**, GitHub-grunnlag (PR mot `dev`), bidragsguide (plugin-isolasjon, fuzzing, testresultater i PR), testing, docs, plugins, CI |
+| [`fuzzing.md`](fuzzing.md) | Fuzz-mål, hvordan kjøre dem, og håndtering av krasj |
 | [`architecture.md`](architecture.md) | Hvordan delene henger sammen |
 | [`codebase-map.md`](codebase-map.md) | Hvor man endrer kode for en gitt funksjon |
 | [`bilder.md`](bilder.md) / [`pictures.md`](pictures.md) | Skjermbildegallerier |
@@ -716,6 +723,23 @@ Kortversjon av CI-forventninger:
 | Kotlin | ktlint, detekt, enhetstester |
 | Android | `./gradlew :app:assembleDebug` |
 
+## Bidragsguide
+
+Kodebidrag må holde plugin-sandkassen, testes med fuzzing, og ta med enhets-/CI-
+og fuzzing-resultater i pull requesten. Full tekst (engelsk), kommandoer og
+faktiske isolasjons- og fuzz-stier:
+[`CONTRIBUTING.md`](CONTRIBUTING.md#contributor-guide).
+
+1. **Plugin-isolasjon.** Plugins kjører isolert fra verten. Bidrag må ikke
+   bryte isolasjonen, gi udeklarert vertstilgang eller omgå av/på.
+   Se [`plugins.md`](plugins.md) og
+   `cargo test -p navi-plugin-host --test isolation`.
+2. **Fuzzing.** Bidrag må testes med fuzzing. Mål og kjøring:
+   [`fuzzing.md`](fuzzing.md).
+3. **Testresultater i PR.** Lim inn kommandoene du kjørte, bestått/ikke
+   bestått, fuzz-varighet og antall krasj / tidsavbrudd / OOM (pluss
+   dekningsnotater når libFuzzer skrev dem).
+
 # Bygge og installere
 
 Hent koden fra GitHub. Utvikling skjer på **`dev`** (nyeste funksjoner);
@@ -742,9 +766,11 @@ klone **din** fork, og jobb på **`dev`** — steg for steg i
 ### F-Droid
 
 Se toppnivå-seksjonen [F-Droid](#f-droid) for pakke-URL (`no.navi.app`),
-fdroiddata-oppskrift og at indeksversjonen kan ligge bak `dev`-sideload.
-APK-ene under er for testere og utviklere som trenger et bestemt `dev`-bygg
-(eller ikke kan bruke F-Droid).
+fdroiddata-oppskrift og at indeksversjonen kan ligge bak GitHub-sideload.
+APK-ene under er for testere og utviklere som trenger et bestemt GitHub-bygg
+(eller ikke kan bruke F-Droid). APK-er publiseres som
+[GitHub Release-filer](https://github.com/Supermagnum/Navi/releases), ikke som
+filer i git-treet.
 
 ### Release-APK (for testere)
 
@@ -755,21 +781,25 @@ eller bare debug).
 
 | Fil | Rolle |
 |---|---|
-| [`compiled/navi-release.apk`](../compiled/navi-release.apk) | **Installer denne** — signert release-APK (`versionName` **0.5.17-beta** / `versionCode` **52**; arm64-v8a + x86_64) |
-| [`compiled/SHA256SUMS`](../compiled/SHA256SUMS) | SHA-256-sjekksum for integritet |
-| [`compiled/SHA256SUMS.asc`](../compiled/SHA256SUMS.asc) | Løsrevet GPG-proveniens (ikke Android APK-signering) |
+| [`navi-release.apk`](https://github.com/Supermagnum/Navi/releases/download/v0.5.17-beta/navi-release.apk) | **Installer denne** — signert release-APK (`versionName` **0.5.17-beta** / `versionCode` **52**; arm64-v8a + x86_64) |
+| [`navi-0.5.17-beta.apk`](https://github.com/Supermagnum/Navi/releases/download/v0.5.17-beta/navi-0.5.17-beta.apk) | Samme signerte release-APK under F-Droid- / `docs/RELEASING.md`-navnet |
+| [`SHA256SUMS`](https://github.com/Supermagnum/Navi/releases/download/v0.5.17-beta/SHA256SUMS) | SHA-256-sjekksum for integritet |
+| [`SHA256SUMS.asc`](https://github.com/Supermagnum/Navi/releases/download/v0.5.17-beta/SHA256SUMS.asc) | Løsrevet GPG-proveniens (ikke Android APK-signering) |
 
 Du trenger ikke Rust/NDK-verktøykjede for å installere den.
 
 1. På enheten: slå på **Utvikleralternativer** og tillat installasjon fra
    nettleser eller filbehandler (`adb` trengs bare for USB-installasjon).
 2. Last ned
-   [`navi-release.apk`](https://github.com/Supermagnum/Navi/raw/dev/compiled/navi-release.apk)
-   (siste på `dev`).
-3. Valgfri integritetssjekk på PC:
+   [`navi-release.apk`](https://github.com/Supermagnum/Navi/releases/download/v0.5.17-beta/navi-release.apk)
+   fra
+   [v0.5.17-beta-utgivelsen](https://github.com/Supermagnum/Navi/releases/tag/v0.5.17-beta)
+   (eller siste filer på
+   [GitHub Releases](https://github.com/Supermagnum/Navi/releases/latest)).
+3. Valgfri integritetssjekk på PC (last ned `SHA256SUMS`, `SHA256SUMS.asc` og
+   `navi-release.apk` i samme mappe):
 
 ```bash
-cd compiled
 sha256sum -c SHA256SUMS
 gpg --verify SHA256SUMS.asc SHA256SUMS
 ```
@@ -779,11 +809,11 @@ gpg --verify SHA256SUMS.asc SHA256SUMS
 5. Installer og start:
 
 ```bash
-adb install -r compiled/navi-release.apk
+adb install -r navi-release.apk
 adb shell am start -n no.navi.app/.MainActivity
 ```
 
-På enheten kan du også åpne rå-nedlastingslenken i nettleseren og trykke på
+På enheten kan du også åpne nedlastingslenken i nettleseren og trykke på
 den nedlastede APK-en (tillat installasjon fra nettleseren hvis du blir bedt om
 det).
 
@@ -793,20 +823,19 @@ debug-nøkkelen.
 
 ### Debug-APK (kun utviklere)
 
-En **debug-signert** APK ligger fortsatt i
-[`compiled/navi-debug.apk`](../compiled/navi-debug.apk) (arm64-v8a + x86_64, samme pakke som
+En **debug-signert** APK publiseres som
+[`navi-debug.apk`](https://github.com/Supermagnum/Navi/releases/download/v0.5.17-beta/navi-debug.apk)
+(arm64-v8a + x86_64, samme pakke som
 `./gradlew :app:assembleDebug`). Bruk den bare til rask lokal røyktest når du
 ikke tester release-signeringsstien.
 
 ```bash
-adb install -r compiled/navi-debug.apk
+adb install -r navi-debug.apk
 adb shell am start -n no.navi.app/.MainActivity
 ```
 
 Nedlasting i nettleser:
-[`compiled/navi-debug.apk`](https://github.com/Supermagnum/Navi/blob/main/compiled/navi-debug.apk)
-eller
-[`raw/main/compiled/navi-debug.apk`](https://github.com/Supermagnum/Navi/raw/main/compiled/navi-debug.apk).
+[`navi-debug.apk`](https://github.com/Supermagnum/Navi/releases/download/v0.5.17-beta/navi-debug.apk).
 
 For å bygge fra kilde, følg avsnittene nedenfor.
 

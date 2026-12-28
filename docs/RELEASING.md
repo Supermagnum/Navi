@@ -27,6 +27,10 @@ verifies the unsigned APK content against the GitHub release asset
   mirror file.
 - Git tag on **main**: `v<versionName>` (example: `v0.3.30-beta`).
 - Release asset filename: `navi-<versionName>.apk` (example: `navi-0.3.30-beta.apk`).
+- Tester sideload APKs (`navi-release.apk`, `navi-debug.apk`) and checksums
+  (`SHA256SUMS`, `SHA256SUMS.asc`) are GitHub Release assets. Do not commit
+  APKs to git or Git LFS. Local copies may stay in gitignored `compiled/`
+  while preparing a release.
 
 Do **not** push the tag until the order below says so.
 
@@ -97,6 +101,8 @@ Tag path (`v*` only):
    Use `--alignment-preserved true` so the signed APK stays
    `apksigcopier`-comparable to the F-Droid unsigned build (`Binaries`).
 6. Uploads `navi-<versionName>.apk` to the GitHub Release for that tag.
+   Upload tester sideload assets on the same release when needed:
+   `navi-release.apk`, `navi-debug.apk`, `SHA256SUMS`, and `SHA256SUMS.asc`.
 
 Manual `workflow_dispatch` path:
 

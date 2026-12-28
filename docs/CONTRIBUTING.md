@@ -13,6 +13,8 @@ Start with these orientation docs before changing code:
 | [`architecture.md`](architecture.md) | How the pieces fit together (`core`, `plugin-host` / `plugin-sdk`, Android `app`, UniFFI) |
 | [`codebase-map.md`](codebase-map.md) | Where to change a given feature (files for zoom, HUD, routing, rest, map styles, …) |
 | [`API.md`](API.md) | Callable surfaces: UniFFI host API, plugin HostApi, and what is not an API |
+| [`plugins.md`](plugins.md) | Plugin sandbox, capability gate, enable/disable, isolation limits |
+| [`fuzzing.md`](fuzzing.md) | Fuzz targets, how to run them, and how crash artifacts are handled |
 
 ---
 
@@ -195,6 +197,8 @@ custom alert sounds, adaptive speed warning, horse trekking, voice, APRS/CAT,
 Weather: [`plugins/weather-plugin.md`](plugins/weather-plugin.md),
 icon meanings: [`plugins/weather-icons-reference.md`](plugins/weather-icons-reference.md).
 This is an open invitation, not an incomplete core feature.
+Every plugin contribution must keep the sandbox and enable/disable rules in
+[Plugin isolation](#plugin-isolation).
 
 ### Signs and icons
 
@@ -268,6 +272,117 @@ Repository code license: see root `LICENSE` (GPL-3.0-or-later unless noted).
 
 ---
 
+## Contributor guide
+
+These three rules apply to every code contribution, including plugins, parsers,
+and host changes. Fork from **`dev`** first
+([Fork from `dev` and basic GitHub usage](#fork-from-dev-and-basic-github-usage)).
+
+### Plugin isolation
+
+Plugins run **isolated from the host**. Guest code is loaded by `plugin-host`
+in a wasmtime sandbox (`plugin-sdk` helpers, fixtures and product guests under
+`plugins/`). The host process must stay up if a guest busy-loops, traps, or
+exhausts memory. Guests receive only the capabilities declared in the plugin
+manifest and granted by host policy. WASI filesystem and network are not
+linked. Hardware I/O stays host-mediated.
+
+Contributions must not:
+
+- break the sandbox (fuel, epoch timeout, or linear-memory limits)
+- grant a guest undeclared host access, raw sockets, or extra HostApi imports
+- bypass per-plugin **enable/disable** (disabled plugins must not run; new
+  plugins default **OFF** unless a ship checklist documents an exception)
+- link `navi-plugin-host` from `navi-desktop` or `navi-linux` before that
+  product-link gate is cleared
+
+Read [`plugins.md`](plugins.md) (sandbox, capabilities, enable/disable,
+isolation limits) and the crate map in [`architecture.md`](architecture.md).
+Enable state is host-owned in
+[`plugin-host/src/plugin_enable.rs`](../plugin-host/src/plugin_enable.rs).
+The wasmtime feature and premature-link guards are
+[`scripts/check-plugin-host-gate.sh`](../scripts/check-plugin-host-gate.sh).
+
+Isolation tests (run these when you touch `plugin-host`, `plugin-sdk`,
+`plugins/`, plugin FFI, or enable/disable UI):
+
+```bash
+cargo test -p navi-plugin-host --test isolation -- --nocapture
+bash scripts/check-plugin-host-gate.sh
+```
+
+[`plugin-host/tests/isolation.rs`](../plugin-host/tests/isolation.rs) covers
+`log-hello` load/call, busy-loop fuel or timeout kill, capability deny,
+trap classification, and memory-bomb `MemoryExceeded`. Product default-off
+checks live in the Android unit tests, for example
+`app/src/test/java/no/navi/app/CatPluginDefaultOffTest.kt`,
+`CampingPluginDefaultOffTest.kt`, `DatexPluginDefaultOffTest.kt`, and
+`WeatherPluginDefaultOffTest.kt`. Plugin-host isolation is also listed on
+the manual CI workflow
+([`.github/workflows/ci-manual.yml`](../.github/workflows/ci-manual.yml)).
+
+### Fuzzing requirement
+
+**Contributions must be tested with fuzzing.** Coverage-guided fuzzing is
+required. Use the in-tree targets; do not substitute unit tests alone.
+
+How to run, target inventory, size caps, and crash handling:
+[`fuzzing.md`](fuzzing.md). Targets live under `fuzz/fuzz_targets/`. The
+pinned nightly and commands are:
+
+```bash
+rustup install nightly-2026-06-15
+cargo +nightly-2026-06-15 install cargo-fuzz
+cd fuzz
+cargo +nightly-2026-06-15 fuzz list
+cargo +nightly-2026-06-15 fuzz run gpx_import -- -max_total_time=60
+```
+
+Run every target that covers the code you changed. If you add or change a
+parser, add or extend a target in the same PR. Plugin-manifest parsing is
+`plugin_manifest`. Misbehaving WASM guests are covered by the isolation
+tests above, not by a libFuzzer binary.
+
+The Fuzzing workflow
+([`.github/workflows/fuzz.yml`](../.github/workflows/fuzz.yml)) is
+`workflow_dispatch` only. Merge CI does not run fuzzing for you. Recorded
+campaigns used **1 hour per target** (see
+[`test-results/fuzzing-issue-167.md`](test-results/fuzzing-issue-167.md) and
+[`test-results/fuzzing-issue-167-expanded.md`](test-results/fuzzing-issue-167-expanded.md)).
+State the duration you actually ran. Do not commit a grown `fuzz/corpus/`
+tree; minimize with `cargo fuzz cmin`. If a crash, timeout, or OOM appears,
+minimize the reproducer, fix the bug, and add the case to the normal test
+suite.
+
+A documentation-only change that cannot affect runtime parsing or the plugin
+host may skip a new fuzz campaign; say so in the PR.
+
+### Test results in the pull request
+
+**Test results must be included in the PR.** Paste or attach both the unit /
+CI results and the fuzzing results. Do not truncate command output with
+`tail` or `head`.
+
+Include:
+
+1. **Unit and CI results** — the commands from
+   [CI expectations](#ci-expectations-github-actions) that apply to the
+   change (`cargo fmt --all -- --check`, the relevant `cargo test` lines,
+   `./gradlew :app:ktlintCheck`, `./gradlew :app:testDebugUnitTest`,
+   assemble when Android is touched). Paste pass/fail and the test counts
+   or failing names. Plugin or host changes also paste the isolation test
+   command and result.
+2. **Fuzzing results** — for each target: the exact `cargo fuzz run` command,
+   duration, and crash / timeout / OOM counts. Include coverage or corpus
+   notes when libFuzzer printed them (`cov`, feature count, corpus size,
+   exec/s), matching the tables in the issue #167 campaign reports.
+3. **Failures** — any crash artifact path, minimized reproducer, and the
+   follow-up test that now covers it.
+
+A PR that omits these results is incomplete.
+
+---
+
 ## Licensing awareness (assets)
 
 Icon and symbol provenance is tracked explicitly:
@@ -304,12 +419,19 @@ Then:
 
 - Keep PRs focused; one concern per PR when practical.
 - Include the evidence you used (test names, device, region, screenshot paths).
+- Follow the [Contributor guide](#contributor-guide): keep plugin isolation,
+  run fuzzing on the affected targets, and paste unit/CI plus fuzzing results
+  in the PR ([Test results in the pull request](#test-results-in-the-pull-request)).
 - Target pull requests at **`dev`** (that is where new work lands). Do not open
   PRs against `main` unless the maintainer asks.
 - **CI must pass locally before you open a PR.** Run the commands in
   [CI expectations](#ci-expectations-github-actions) and do not open the PR
   until they succeed. GitHub Actions is a second check, not a substitute for a
   local run.
+- **Fuzzing must be run locally** for code contributions that can affect
+  parsers, plugins, or host input handling. See
+  [Fuzzing requirement](#fuzzing-requirement). GitHub Fuzzing is manual and
+  does not replace that local run.
 - Do not force-push to `main` or `dev`; do not skip hooks unless the maintainer asks.
 - The maintainer may ask clarifying questions before merge — that is normal for
   a solo-maintained tree.

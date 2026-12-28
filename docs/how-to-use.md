@@ -4,7 +4,11 @@ End-user guide for the current Android app. Verified against the Compose UI in
 `MainActivity.kt`, `DriveHud.kt`, and `MapLongPress.kt` (not older planning docs).
 
 The on-screen language is **English only**. Navi does not pick UI language from
-GPS or SIM country. Tap the **top bar** for map/display
+GPS or SIM country. Install from F-Droid (`no.navi.app`) when you can; tester
+sideload APKs are on
+[GitHub Releases](https://github.com/Supermagnum/Navi/releases/latest)
+(see the README [Install a prebuilt APK](../README.md#install-a-prebuilt-apk)
+section). Tap the **top bar** for map/display
 settings; tap the **bottom status area** (street / speed / break / ETA text, not
 the zoom −/+) for **Drive / vehicle** settings. Speed and posted limit live on
 that bar ([`current-street.md`](current-street.md)) and follow **Units** in Drive

@@ -60,6 +60,7 @@ The crates used in the project is listed here:
     - [Voice command](docs/plugins/voice-command.md) — not implemented
     - [Icons (where they live)](#icons-where-they-live) — documentation (assets in-repo)
 13. [Coding standards and contributing](#coding-standards-and-contributing)
+    - [Contributor guide](#contributor-guide)
 14. [Building and installing](#building-and-installing)
     - [F-Droid](#f-droid)
     - [Install a prebuilt APK](#install-a-prebuilt-apk)
@@ -71,7 +72,8 @@ The crates used in the project is listed here:
 More detail lives in linked docs (architecture, truck rest rules, map styles,
 debugging, and so on). To contribute, start with
 [`docs/CONTRIBUTING.md`](docs/CONTRIBUTING.md): fork from **`dev`**, GitHub
-basics, and what to work on.
+basics, what to work on, and the [Contributor guide](#contributor-guide)
+(plugin isolation, fuzzing, and PR test results).
 
 # NOTE !
 
@@ -173,17 +175,19 @@ as **`no.navi.app`** — see [F-Droid](#f-droid). Prefer that when you want upda
 through the F-Droid client.
 
 **Install the signed release APK (sideload / testers).** Download and sideload
-[`compiled/navi-release.apk`](compiled/navi-release.apk) — a **properly signed,
-installable release APK** (upload keystore; not the debug build). Current
-`dev` sideload build: **0.5.17-beta** (`versionName` 0.5.17-beta,
+[`navi-release.apk`](https://github.com/Supermagnum/Navi/releases/download/v0.5.17-beta/navi-release.apk)
+from the
+[v0.5.17-beta GitHub Release](https://github.com/Supermagnum/Navi/releases/tag/v0.5.17-beta)
+— a **properly signed, installable release APK** (upload keystore; not the debug
+build). Current sideload build: **0.5.17-beta** (`versionName` 0.5.17-beta,
 `versionCode` 52; matches `app/build.gradle.kts`). The F-Droid client index can
 lag behind that tag — see [F-Droid](#f-droid). Release process:
-[docs/RELEASING.md](docs/RELEASING.md). Download a tester build from the
-[`dev` branch](https://github.com/Supermagnum/Navi/tree/dev/compiled) when
-present. Android validates the APK signature on install; the separate GPG files
-([`compiled/SHA256SUMS`](compiled/SHA256SUMS),
-[`compiled/SHA256SUMS.asc`](compiled/SHA256SUMS.asc)) are optional provenance
-only — not a substitute for APK signing. Install steps:
+[docs/RELEASING.md](docs/RELEASING.md). Latest tester assets:
+[GitHub Releases](https://github.com/Supermagnum/Navi/releases/latest).
+Android validates the APK signature on install; the separate GPG files
+([`SHA256SUMS`](https://github.com/Supermagnum/Navi/releases/download/v0.5.17-beta/SHA256SUMS),
+[`SHA256SUMS.asc`](https://github.com/Supermagnum/Navi/releases/download/v0.5.17-beta/SHA256SUMS.asc))
+are optional provenance only — not a substitute for APK signing. Install steps:
 [Install a prebuilt APK](#install-a-prebuilt-apk).
 
 **How to report a bug.** Prefer a GitHub issue so it is tracked in public:
@@ -221,8 +225,9 @@ until that plugin exists.
 [`docs/CONTRIBUTING.md`](docs/CONTRIBUTING.md). That page is the contribution
 guide: how to **fork the repo and work on `dev`** (not `main`), basic GitHub
 usage (clone your fork, sync with upstream, open a pull request against
-`dev`), and which kinds of help are useful. Hardware testers can follow the
-checklist above and file an issue; you do not need to write code.
+`dev`), plugin isolation, the fuzzing requirement, PR test results, and which
+kinds of help are useful. Hardware testers can follow the checklist above and
+file an issue; you do not need to write code.
 
 # What this is
 
@@ -278,7 +283,9 @@ Prefer the F-Droid client for install and updates. The **suggested** version on
 the package page can lag GitHub sideloads: when last checked (2026-12-24), the
 F-Droid index suggested **0.5.13-beta** (`versionCode` **48**) while
 `app/build.gradle.kts` on `main` is **0.5.17-beta** (`versionCode` **52**);
-committed [`compiled/navi-release.apk`](compiled/navi-release.apk) is refreshed to match.
+the GitHub Release sideload
+[`navi-release.apk`](https://github.com/Supermagnum/Navi/releases/download/v0.5.17-beta/navi-release.apk)
+matches that version.
 Sideload steps:
 [Install a prebuilt APK](#install-a-prebuilt-apk).
 
@@ -1105,7 +1112,8 @@ Full gallery notes: [`docs/pictures.md`](docs/pictures.md) (Norwegian:
 
 | Document | What it is for |
 |---|---|
-| [`docs/CONTRIBUTING.md`](docs/CONTRIBUTING.md) | How to help: fork from **`dev`**, GitHub basics (PR against `dev`), testing, docs, plugins, CI |
+| [`docs/CONTRIBUTING.md`](docs/CONTRIBUTING.md) | How to help: fork from **`dev`**, GitHub basics (PR against `dev`), contributor guide (plugin isolation, fuzzing, PR test results), testing, docs, plugins, CI |
+| [`docs/fuzzing.md`](docs/fuzzing.md) | Coverage-guided fuzz targets, how to run them, and crash handling |
 | [`CodeInspection.md`](CodeInspection.md) | Complete list of per-PR CI jobs and what each Rust/Kotlin test suite checks |
 | [`docs/crates.md`](docs/crates.md) | First-party Rust crates created here, and unaltered crates.io dependencies |
 | [`docs/architecture.md`](docs/architecture.md) | How the pieces fit together |
@@ -1302,6 +1310,23 @@ Short version of CI expectations:
 | Kotlin | ktlint, detekt, unit tests |
 | Android | `./gradlew :app:assembleDebug` |
 
+## Contributor guide
+
+Code contributions must keep the plugin sandbox, must be tested with fuzzing,
+and must include unit/CI plus fuzzing results in the pull request. Full text,
+commands, and real isolation / fuzz paths:
+[`docs/CONTRIBUTING.md`](docs/CONTRIBUTING.md#contributor-guide).
+
+1. **Plugin isolation.** Plugins run isolated from the host. Contributions must
+   not break isolation, grant undeclared host access, or bypass enable/disable.
+   See [`docs/plugins.md`](docs/plugins.md) and
+   `cargo test -p navi-plugin-host --test isolation`.
+2. **Fuzzing.** Contributions must be tested with fuzzing. Targets and how to
+   run them: [`docs/fuzzing.md`](docs/fuzzing.md).
+3. **PR test results.** Paste the commands you ran, pass/fail, fuzz duration,
+   and crash / timeout / OOM counts (plus coverage notes when libFuzzer printed
+   them).
+
 # Building and installing
 
 Clone from GitHub first. Development is on **`dev`** (newest features); **`main`**
@@ -1327,8 +1352,10 @@ clone **your** fork, and work on **`dev`** — step-by-step in
 
 See the top-level [F-Droid](#f-droid) section for the package URL
 (`no.navi.app`), fdroiddata recipe, and how the index version can lag
-`dev` sideloads. The APKs below are for testers and developers who need a
-specific `dev` build (or cannot use F-Droid).
+GitHub sideloads. The APKs below are for testers and developers who need a
+specific GitHub build (or cannot use F-Droid). APKs are published as
+[GitHub Release assets](https://github.com/Supermagnum/Navi/releases), not as
+files in the git tree.
 
 ### Release APK (for testers)
 
@@ -1339,21 +1366,25 @@ debug-only package).
 
 | Artifact | Role |
 |---|---|
-| [`compiled/navi-release.apk`](compiled/navi-release.apk) | **Install this** — signed release APK (`versionName` **0.5.17-beta** / `versionCode` **52**; arm64-v8a + x86_64) |
-| [`compiled/SHA256SUMS`](compiled/SHA256SUMS) | SHA-256 checksum for integrity checks |
-| [`compiled/SHA256SUMS.asc`](compiled/SHA256SUMS.asc) | Detached GPG provenance signature (not Android APK signing) |
+| [`navi-release.apk`](https://github.com/Supermagnum/Navi/releases/download/v0.5.17-beta/navi-release.apk) | **Install this** — signed release APK (`versionName` **0.5.17-beta** / `versionCode` **52**; arm64-v8a + x86_64) |
+| [`navi-0.5.17-beta.apk`](https://github.com/Supermagnum/Navi/releases/download/v0.5.17-beta/navi-0.5.17-beta.apk) | Same signed release APK under the F-Droid / `docs/RELEASING.md` asset name |
+| [`SHA256SUMS`](https://github.com/Supermagnum/Navi/releases/download/v0.5.17-beta/SHA256SUMS) | SHA-256 checksum for integrity checks |
+| [`SHA256SUMS.asc`](https://github.com/Supermagnum/Navi/releases/download/v0.5.17-beta/SHA256SUMS.asc) | Detached GPG provenance signature (not Android APK signing) |
 
 You do not need a Rust/NDK toolchain to install it.
 
 1. On the device: enable **Developer options** and allow installs from your
    browser or file manager (USB debugging only needed for `adb`).
 2. Download
-   [`navi-release.apk`](https://github.com/Supermagnum/Navi/raw/dev/compiled/navi-release.apk)
-   (latest on `dev`).
-3. Optional integrity check on a PC:
+   [`navi-release.apk`](https://github.com/Supermagnum/Navi/releases/download/v0.5.17-beta/navi-release.apk)
+   from the
+   [v0.5.17-beta release](https://github.com/Supermagnum/Navi/releases/tag/v0.5.17-beta)
+   (or the latest assets on
+   [GitHub Releases](https://github.com/Supermagnum/Navi/releases/latest)).
+3. Optional integrity check on a PC (download `SHA256SUMS`, `SHA256SUMS.asc`,
+   and `navi-release.apk` into the same directory):
 
 ```bash
-cd compiled
 sha256sum -c SHA256SUMS
 gpg --verify SHA256SUMS.asc SHA256SUMS
 ```
@@ -1363,11 +1394,11 @@ gpg --verify SHA256SUMS.asc SHA256SUMS
 5. Install and launch:
 
 ```bash
-adb install -r compiled/navi-release.apk
+adb install -r navi-release.apk
 adb shell am start -n no.navi.app/.MainActivity
 ```
 
-On the device you can also open the raw download link in the browser and tap
+On the device you can also open the release download link in the browser and tap
 the downloaded APK (allow installs from the browser if prompted).
 
 This APK is signed with the project **upload** keystore (local sideload key —
@@ -1376,19 +1407,18 @@ keystore.
 
 ### Debug APK (developers only)
 
-A **debug-signed** APK remains in [`compiled/navi-debug.apk`](compiled/navi-debug.apk)
+A **debug-signed** APK is published as
+[`navi-debug.apk`](https://github.com/Supermagnum/Navi/releases/download/v0.5.17-beta/navi-debug.apk)
 (arm64-v8a + x86_64, same package as `./gradlew :app:assembleDebug`). Use it only for quick
 local smoke tests when you are not exercising the release signing path.
 
 ```bash
-adb install -r compiled/navi-debug.apk
+adb install -r navi-debug.apk
 adb shell am start -n no.navi.app/.MainActivity
 ```
 
 Browser download:
-[`compiled/navi-debug.apk`](https://github.com/Supermagnum/Navi/blob/main/compiled/navi-debug.apk)
-or
-[`raw/main/compiled/navi-debug.apk`](https://github.com/Supermagnum/Navi/raw/main/compiled/navi-debug.apk).
+[`navi-debug.apk`](https://github.com/Supermagnum/Navi/releases/download/v0.5.17-beta/navi-debug.apk).
 
 To rebuild from source, follow the sections below.
 
@@ -1451,9 +1481,11 @@ or `adb install -r app\build\outputs\apk\debug\app-debug.apk`.
 Debug installs use the Android **debug** keystore. A **release** package is what
 you sideload as release, hand to F-Droid-style checks, or smoke-test as an AAB.
 
-A prebuilt upload-key-signed release APK for testers is committed at
-[`compiled/navi-release.apk`](compiled/navi-release.apk) (target `versionName` 0.5.17-beta,
-`versionCode` 52; see [Install a prebuilt APK](#install-a-prebuilt-apk)). To rebuild locally:
+A prebuilt upload-key-signed release APK for testers is published on the
+[v0.5.17-beta GitHub Release](https://github.com/Supermagnum/Navi/releases/tag/v0.5.17-beta)
+as [`navi-release.apk`](https://github.com/Supermagnum/Navi/releases/download/v0.5.17-beta/navi-release.apk)
+(target `versionName` 0.5.17-beta, `versionCode` 52; see
+[Install a prebuilt APK](#install-a-prebuilt-apk)). To rebuild locally:
 
 1. **Native library** for every ABI you ship (store AABs usually need both):
 

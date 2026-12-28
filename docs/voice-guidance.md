@@ -150,7 +150,7 @@ Checked 2026-11-01 (do not invent figures beyond this):
 
 | Source | Result |
 |---|---|
-| Repo tree | No `/sounds` (or equivalent) clip inventory; `compiled/` holds APKs only |
+| Repo tree | No `/sounds` (or equivalent) clip inventory; sideload APKs are GitHub Release assets |
 | Docs / manifests | Planning estimates in this section only; no size table with measured bytes |
 | `https://navigate-me.duckdns.org/` | Host serves **routing** packs (`current.json` → `/packs/...`); homepage describes graph/POI packs, not voice |
 | Probe paths on that host | `sounds/`, `voice/`, `voices/`, `speech/`, `audio/`, `language-packs/`, `language_packs/`, `packs/voice/`, `packs/sounds/` → **404** (or 403 for bare `/packs/`); `current.json` has **no** voice/sound keys |

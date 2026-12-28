@@ -15,9 +15,7 @@ local.properties
 .idea/
 *.apk
 *.aab
-# Sideload copy committed for testers (see README).
-!compiled/
-!compiled/*.apk
+# Sideload APKs are GitHub Release assets. Keep local copies in compiled/ if needed.
 app/keystore/
 *.jks
 *.keystore

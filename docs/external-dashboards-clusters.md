@@ -348,7 +348,7 @@ maneuvers apply unchanged.
 ## How an integrator should proceed
 
 1. **Match Navi’s HUD** for speed, eco leaf, and approach icon/distance on a
-   device running a current sideload (`compiled/navi-release.apk`).
+   device running a current sideload (`navi-release.apk` from GitHub Releases).
 2. **Enable Instrument cluster export** and verify JSON-UDP or USB NDJSON with
    the listeners in the [OpenCluster example](#example-opencluster-style-dashboard-with-navi).
 3. **Enable IMU** and calibrate if you need yaw / roll / heading from the mount.
