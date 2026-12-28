@@ -262,7 +262,7 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
     // NR01 named-route stubs are zstd section bodies inside `{leaf}.navi-sidecar.v1.zst`.
-    implementation("com.github.luben:zstd-jni:1.6.0-1")
+    implementation("com.github.luben:zstd-jni:1.6.0-3")
     implementation("net.java.dev.jna:jna:5.19.1@aar")
     // MapLibre still packaged until Phase 8 deletion completes (dead on MWM-only path).
     implementation("org.maplibre.gl:android-sdk:13.8.0")
